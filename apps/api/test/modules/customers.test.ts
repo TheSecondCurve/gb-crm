@@ -78,15 +78,32 @@ const ownerIdOf = (customerId: number): number | null =>
     }
   ).owner_id;
 
-describe("RBAC 矩阵（customers 资源，K31 锁定）", () => {
-  it("assistant：POST → 403；DELETE → 403；GET list/read → 200", async () => {
+describe("RBAC 矩阵（customers 资源：K31 的 updateOwners 锁、K69 放开 create）", () => {
+  it("assistant：POST → 201（K69）；DELETE → 403；GET list/read → 200", async () => {
     const { cookie } = await loginAsRole("assistant");
     const { data: c } = await createCustomerAsAdmin();
 
-    expect((await post("/api/v1/customers", cookie, { nickname: "x" })).statusCode).toBe(403);
+    const created = await post("/api/v1/customers", cookie, { nickname: "x" });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data).toMatchObject({ nickname: "x", owner: null });
+
     expect((await del(`/api/v1/customers/${c.id}`, cookie)).statusCode).toBe(403);
     expect((await get("/api/v1/customers", cookie)).statusCode).toBe(200);
     expect((await get(`/api/v1/customers/${c.id}`, cookie)).statusCode).toBe(200);
+  });
+
+  it("assistant POST 含 ownerId 键 → 403（K31 归属人闸同样管新建，键存在即拦，null 也算）", async () => {
+    const { id: asstId, cookie } = await loginAsRole("assistant");
+
+    const r1 = await post("/api/v1/customers", cookie, { nickname: "x", ownerId: asstId });
+    expect(r1.statusCode).toBe(403);
+    expect(r1.json().error.code).toBe("FORBIDDEN");
+
+    const r2 = await post("/api/v1/customers", cookie, { nickname: "x", ownerId: null });
+    expect(r2.statusCode).toBe(403);
+
+    // 一条都没建成
+    expect(tmp.sqlite.prepare("SELECT COUNT(*) AS c FROM customers").get()).toEqual({ c: 0 });
   });
 
   it("assistant PATCH 普通标量 { nickname, updatedAt } → 200", async () => {
@@ -120,11 +137,12 @@ describe("RBAC 矩阵（customers 资源，K31 锁定）", () => {
     expect(r3.statusCode).toBe(403);
   });
 
-  it("operator：POST 201、PATCH ownerId 200、DELETE 204（K31 只锁 assistant）", async () => {
+  it("operator：POST 带 ownerId 201、PATCH ownerId 200、DELETE 204（K31 只锁 updateOwners）", async () => {
     const { id: opId, cookie } = await loginAsRole("operator");
-    const created = await post("/api/v1/customers", cookie, { nickname: "运营建" });
+    const created = await post("/api/v1/customers", cookie, { nickname: "运营建", ownerId: opId });
     expect(created.statusCode).toBe(201);
     const c = created.json().data;
+    expect(c.owner).toEqual({ id: opId, nickname: "昵称-operator" });
 
     clock.t += 1000;
     const patched = await patch(`/api/v1/customers/${c.id}`, cookie, {

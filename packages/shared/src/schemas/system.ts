@@ -23,7 +23,7 @@ export const aiConfigPatchSchema = z.object({
 export type AiConfigPatch = z.infer<typeof aiConfigPatchSchema>;
 
 // ── 角色→页面权限（配置层：前端功能级权限；安全层仍为 can()）──
-// 存储为 system_configs code='pageAccess'（value = { operator: string[], assistant: string[] }）。
+// 存储为 system_configs code='pageAccess'（value = { operator: string[], assistant: string[], intern: string[] }）。
 // admin 固定全量，不参与配置（防锁死管理页）。配置只能在各角色 can() 允许集内收缩。
 
 // ── S3 兼容对象存储凭证（远程备份 K53 code='s3'；资料存储 K57 code='materialsS3'）──
@@ -112,6 +112,8 @@ export const pageAccessPatchSchema = z.object({
     // H5：至少保留一个页面，防止把角色配成空集导致该角色登录后无处可去
     operator: z.array(pageAccessKeySchema).min(1).optional(),
     assistant: z.array(pageAccessKeySchema).min(1).optional(),
+    // K69：实习生也参与配置（默认资料专区/素材库/客户标签词表，admin 可在此收缩）
+    intern: z.array(pageAccessKeySchema).min(1).optional(),
   }),
 });
 export type PageAccessPatch = z.infer<typeof pageAccessPatchSchema>;
@@ -127,6 +129,7 @@ export const pageAccessGetSchema = z.object({
   roles: z.object({
     operator: rolePageStateSchema,
     assistant: rolePageStateSchema,
+    intern: rolePageStateSchema,
   }),
 });
 export type PageAccessGet = z.infer<typeof pageAccessGetSchema>;

@@ -4,6 +4,7 @@
 // 资料存储配置 code='materialsS3'（K57：同凭证字段，无 keep）。
 import { eq } from "drizzle-orm";
 
+import { PAGE_ACCESS_ROLES } from "@gb-crm/shared";
 import type { CommissionDefaultScheme, PageAccessConfig, PageKey } from "@gb-crm/shared";
 import { commissionDefaultGetSchema } from "@gb-crm/shared";
 
@@ -196,9 +197,12 @@ export function upsertAssetsLlmConfig(
 }
 
 // ---- 角色→页面权限（code='pageAccess'）编解码 ----
-// value = { operator: string[], assistant: string[] }（admin 固定全量，不存）。
+// value = { operator: string[], assistant: string[], intern: string[] }（admin 固定全量，不存）。
+// 可配置角色取 shared 的 PAGE_ACCESS_ROLES（K69 起含 intern）：读出时按它挑键，
+// 不在这里硬编码角色名——否则新角色的数组会在读取时被静默丢弃。
 
-const CONFIGURABLE_ROLES = ["operator", "assistant"] as const;
+/** 参与页面权限配置的角色（shared 单一来源） */
+const CONFIGURABLE_ROLES = PAGE_ACCESS_ROLES;
 
 export function getPageAccessConfig(db: Db): PageAccessConfig {
   const row = getConfigRow(db, PAGE_ACCESS_CONFIG_CODE);

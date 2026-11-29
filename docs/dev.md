@@ -150,7 +150,9 @@ powershell -ExecutionPolicy Bypass -File gb-crm-skill-install.ps1
 
 安全：skill 不含任何密钥；凭证只写本地 `~/.gb-crm/credentials.json`(600)；安装器对 `Host` 做白名单校验（非法值回退 `127.0.0.1:3001`，防 shell 注入）。生产容器需将 `skills/` 拷进镜像（`Dockerfile` runtime 阶段 `COPY skills ./skills`，已含）。安装验证：`python3 ~/.agents/skills/gb-crm/scripts/gb-crm.py me` 能回显当前用户。
 
-Agent 数据访问走单一自由 SQL 端点 `POST /api/v1/agent/sql`（仅 Bearer PAT）：`stmt.readonly` 判读写，只读语句任意 scope / 角色放行，写语句必须 admin + write scope；单语句；读上限 1000 行截断——详见 `skills/gb-crm/SKILL.md` 与 design.md K35。REST 资源路由保留给 web 管理端。
+Agent 数据访问走单一自由 SQL 端点 `POST /api/v1/agent/sql`（仅 Bearer PAT）：`stmt.readonly` 判读写，只读语句任意 scope / 角色放行，写语句必须 admin/operator + write scope；单语句；读上限 1000 行截断——详见 `skills/gb-crm/SKILL.md` 与 design.md K35。REST 资源路由保留给 web 管理端。
+
+**实习生（`system_role=intern`，K69）走 REST，不走 SQL**：安装与签发流程和其它角色一样（同一条安装命令、同一个 `login.sh`），签发时选 `write`。SQL 端点对该角色读写一律 403（在 parse 之前按请求时角色判），语料同步接口同样 403。入库所需的写操作都在 REST 上且受 `can()` 约束：资料 `POST /materials`、`upload`、`PATCH /materials/:id`；客户定位用点查 `GET /customers/lookup?q=…`（≥2 字、≤10 条、联系方式脱敏），新建 `POST /customers`、修改 `PATCH /customers/:id`（都不要带 `ownerId`）；跟进记录 `POST /customers/:id/records`。规则全部写在 `skills/gb-crm/SKILL.md`（0.18.0）的「实习生令牌」节。给实习生排障时先 `gb-crm.py me` 确认 `systemRole`，再对照该节的能力表——大多数 403 是设计如此，不是故障。
 
 「我的客户 / 我的成交」的语义收敛见 `skills/gb-crm/SKILL.md` 工作守则第 2 条：SQL 查询须按当前令牌账号写 `WHERE owner_id = <me 的 id>`；用户说「所有 / 全部 / 名单」则**不加** owner 过滤（助理 / 运营本就可读全量，这一步只是等值过滤，**不是**权限收紧）。
 

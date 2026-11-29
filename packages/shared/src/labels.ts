@@ -45,6 +45,7 @@ export const systemRoleLabels: Record<SystemRole, string> = {
   admin: "管理员",
   operator: "团队运营",
   assistant: "兼职助手",
+  intern: "实习生",
 };
 
 export const employmentStatusLabels: Record<EmploymentStatus, string> = {

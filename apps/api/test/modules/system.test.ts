@@ -1,5 +1,5 @@
 // system ai-config（K46）：GET 掩码返回；PATCH 单管理员；apiKey 空/缺席保留旧值。
-import { canAllowedPageKeys } from "@gb-crm/shared";
+import { canAllowedPageKeys, type SystemRole } from "@gb-crm/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,7 +22,7 @@ afterEach(async () => {
   tmp.cleanup();
 });
 
-async function loginAsRole(role: "admin" | "operator" | "assistant") {
+async function loginAsRole(role: SystemRole) {
   const username = `u-${role}`;
   await seedUser(tmp.db, { username, systemRole: role, nickname: `昵称-${role}` });
   return loginAs(app, username, "password123");
@@ -218,6 +218,53 @@ describe("角色→页面权限（GET/PATCH /api/v1/system/page-access）", () =
     });
     expect(res.statusCode).toBe(422);
     expect(res.json().error.code).toBe("VALIDATION");
+  });
+
+  // K69：intern 加入可配置角色——默认不收缩（资料专区 / 素材库 / 客户标签词表），admin 可收缩
+  it("intern（K69）：默认 enabled = can() 允许集；可收缩且 /auth/me.pages 同步；其它角色不受影响", async () => {
+    const adminCookie = await loginAsRole("admin");
+    const res = await get("/api/v1/system/page-access", adminCookie);
+    expect(res.json().data.roles.intern).toEqual({
+      allowed: canAllowedPageKeys("intern"),
+      enabled: canAllowedPageKeys("intern"),
+    });
+    expect(res.json().data.roles.intern.allowed).toEqual(["materials", "library", "business-settings"]);
+
+    const patched = await patch("/api/v1/system/page-access", adminCookie, {
+      roles: { intern: ["materials"] },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().data.roles.intern.enabled).toEqual(["materials"]);
+    expect(patched.json().data.roles.assistant.enabled).toEqual(canAllowedPageKeys("assistant"));
+
+    const internCookie = await loginAsRole("intern");
+    const me = await app.inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: internCookie },
+    });
+    expect(me.json().data.pages).toEqual(["materials"]);
+    expect(me.json().data.systemRole).toBe("intern");
+  });
+
+  it("PATCH 给 intern 配 customers（不在其 can() 允许集内）或空数组 → 422", async () => {
+    const cookie = await loginAsRole("admin");
+    const over = await patch("/api/v1/system/page-access", cookie, {
+      roles: { intern: ["customers"] },
+    });
+    expect(over.statusCode).toBe(422);
+    expect(over.json().error.code).toBe("VALIDATION");
+    const empty = await patch("/api/v1/system/page-access", cookie, { roles: { intern: [] } });
+    expect(empty.statusCode).toBe(422);
+  });
+
+  it("intern 访问 page-access 端点 → 403（system 仅 admin）", async () => {
+    const cookie = await loginAsRole("intern");
+    expect((await get("/api/v1/system/page-access", cookie)).statusCode).toBe(403);
+    expect(
+      (await patch("/api/v1/system/page-access", cookie, { roles: { intern: ["materials"] } }))
+        .statusCode,
+    ).toBe(403);
   });
 });
 

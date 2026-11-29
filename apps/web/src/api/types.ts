@@ -38,6 +38,16 @@ export interface CustomerDto {
   updatedBy: UserRefDto | null;
 }
 
+/** K69 客户点查投影（GET /customers/lookup）：只够「把人选出来」，联系方式脱敏 */
+export interface CustomerLookupDto {
+  id: number;
+  nickname: string;
+  customerType: string;
+  city: string | null;
+  phoneMasked: string | null;
+  wechatMasked: string | null;
+}
+
 /** K45 客户标签 ref */
 export interface TagRefDto {
   id: number;

@@ -186,6 +186,34 @@ describe("corpus scope 令牌（K68）", () => {
     expect((await get("/api/v1/corpus/documents", { cookie })).statusCode).toBe(200);
     expect((await get("/api/v1/corpus/documents", {})).statusCode).toBe(401);
   });
+
+  // K69：语料流是「整库文本一次拉走」的口子。实习生虽有 materials.read，仍一律 403——
+  // 角色检查先于 corpus 令牌放行，否则实习生自助签发 corpus 档（POST /auth/tokens 不限角色）即可绕过。
+  it("实习生一律 403（K69）：cookie / read / write / 自助签发的 corpus PAT 都进不来", async () => {
+    await seedUser(tmp.db);
+    await seedUser(tmp.db, { username: "intern", systemRole: "intern", nickname: "实习生" });
+    const cookie = await loginAs(app, "intern", "password123");
+    const tokens: Record<string, string> = {};
+    for (const scope of ["read", "write", "corpus"] as const) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/tokens",
+        payload: { username: "intern", password: "password123", scope },
+      });
+      expect(res.statusCode).toBe(201);
+      tokens[scope] = res.json().data.token as string;
+    }
+
+    for (const url of ["/api/v1/corpus/documents", "/api/v1/corpus/head", "/api/v1/corpus/documents/1"]) {
+      const byCookie = await get(url, { cookie });
+      expect(byCookie.statusCode, `cookie ${url}`).toBe(403);
+      for (const [scope, token] of Object.entries(tokens)) {
+        const res = await get(url, bearer(token));
+        expect(res.statusCode, `${scope} ${url}`).toBe(403);
+        expect(res.json().error.code, `${scope} ${url}`).toBe("FORBIDDEN");
+      }
+    }
+  });
 });
 
 describe("GET /api/v1/corpus/documents", () => {

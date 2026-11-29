@@ -33,6 +33,7 @@ import { workbenchRoutes } from "./modules/workbench/routes.js";
 import { usersRoutes, type UsersRoutesOptions } from "./modules/users/routes.js";
 import { registerCookie } from "./plugins/cookie.js";
 import { registerErrorHandler } from "./plugins/error-handler.js";
+import { registerReadThrottle, type ReadThrottleLimits } from "./plugins/read-throttle.js";
 import { sessionAuth } from "./plugins/session-auth.js";
 import { DEFAULT_WEB_DIST, registerStaticSpa, spaNotFoundHandler } from "./plugins/static-spa.js";
 
@@ -43,6 +44,8 @@ export interface BuildAppOptions extends FastifyServerOptions {
   now?: () => number;
   /** 登录限流上限（/min/IP），默认 10；测试可调小 */
   rateLimitMax?: number;
+  /** K69：实习生读接口限速的三档阈值；测试可调小，缺省 DEFAULT_READ_THROTTLE */
+  readThrottleLimits?: ReadThrottleLimits;
   /** 带 cookie 请求的 GC 概率，默认 1%（K29） */
   gcProbability?: number;
   /** 密码 hash 函数注入（users 模块；测试可用降参数 argon2 提速） */
@@ -56,7 +59,7 @@ export interface BuildAppOptions extends FastifyServerOptions {
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
-  const { env, db, now, rateLimitMax, gcProbability, hashFn, llmFetch, s3Fetch, webDist, ...serverOptions } =
+  const { env, db, now, rateLimitMax, readThrottleLimits, gcProbability, hashFn, llmFetch, s3Fetch, webDist, ...serverOptions } =
     options;
   const clock = now ?? (() => Date.now());
 
@@ -82,6 +85,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   // 钩子须在路由注册之前挂上（root scope）
   sessionAuth(app, { db, now: clock, cookieSecure: env.COOKIE_SECURE, gcProbability });
+  // K69：实习生读接口限速。必须在 session-auth 之后——它读 req.user（onRequest 按注册顺序执行）
+  registerReadThrottle(app, { now: clock, limits: readThrottleLimits });
 
   // 路由放进 register 插件：avvio 保证在 rate-limit 的 onRoute 钩子等插件逻辑就绪后才注册路由，
   // 否则同步注册的路由吃不到 config.rateLimit / helmet。

@@ -9,6 +9,7 @@ import {
   copyTemplatePatchSchema,
   copyTemplateWriteSchema,
   customerListQuerySchema,
+  customerLookupQuerySchema,
   customerPatchSchema,
   materialListQuerySchema,
   materialPatchSchema,
@@ -17,6 +18,9 @@ import {
   maintenanceRecordPatchSchema,
   maintenanceRecordWriteSchema,
   mintTokenSchema,
+  PAGE_ACCESS_ROLES,
+  pageAccessGetSchema,
+  pageAccessPatchSchema,
   pageQuerySchema,
   productListQuerySchema,
   productPatchSchema,
@@ -79,6 +83,59 @@ describe("list query：camelCase + 每资源独立 sort enum", () => {
     // name 不是 users/customers 的；priceCents 只属于 products
     expect(userListQuerySchema.safeParse({ sort: "name" }).success).toBe(false);
     expect(customerListQuerySchema.safeParse({ sort: "priceCents" }).success).toBe(false);
+  });
+});
+
+describe("customerLookupQuerySchema（K69 点查：q 必填且 ≥2 字，pageSize ≤10）", () => {
+  it("默认 page=1 / pageSize=10，q 去空格", () => {
+    expect(customerLookupQuerySchema.parse({ q: " 小白 " })).toEqual({
+      page: 1,
+      pageSize: 10,
+      q: "小白",
+    });
+  });
+
+  it("q 缺席 / 纯空白 / 单字 → 拒绝（不给泛条件入口）", () => {
+    expect(customerLookupQuerySchema.safeParse({}).success).toBe(false);
+    expect(customerLookupQuerySchema.safeParse({ q: "   " }).success).toBe(false);
+    expect(customerLookupQuerySchema.safeParse({ q: "小" }).success).toBe(false);
+  });
+
+  it("pageSize 上限 10", () => {
+    expect(customerLookupQuerySchema.safeParse({ q: "小白", pageSize: 10 }).success).toBe(true);
+    expect(customerLookupQuerySchema.safeParse({ q: "小白", pageSize: 11 }).success).toBe(false);
+  });
+
+  it("列表专属过滤不进点查（未知键被剥掉）", () => {
+    expect(customerLookupQuerySchema.parse({ q: "小白", pageSize: "5", ownerId: "3", tagId: "9" })).toEqual({
+      page: 1,
+      pageSize: 5,
+      q: "小白",
+    });
+  });
+});
+
+describe("pageAccess schemas（K69：可配置角色 operator / assistant / intern）", () => {
+  it("patch 接受 intern；空数组拒绝（H5：至少保留一页）", () => {
+    expect(pageAccessPatchSchema.parse({ roles: { intern: ["materials"] } })).toEqual({
+      roles: { intern: ["materials"] },
+    });
+    expect(pageAccessPatchSchema.safeParse({ roles: { intern: [] } }).success).toBe(false);
+  });
+
+  it("get 要求三个可配置角色齐全", () => {
+    const state = { allowed: ["materials"], enabled: ["materials"] };
+    const full = { operator: state, assistant: state, intern: state };
+    expect(pageAccessGetSchema.safeParse({ roles: full }).success).toBe(true);
+    expect(pageAccessGetSchema.safeParse({ roles: { operator: state, assistant: state } }).success).toBe(
+      false,
+    );
+  });
+
+  it("PAGE_ACCESS_ROLES 与 get schema 的角色键一致（防两处漂移）", () => {
+    expect(Object.keys(pageAccessGetSchema.shape.roles.shape).sort()).toEqual(
+      [...PAGE_ACCESS_ROLES].sort(),
+    );
   });
 });
 

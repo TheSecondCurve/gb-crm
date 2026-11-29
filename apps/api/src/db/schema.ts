@@ -27,7 +27,6 @@ export const users = sqliteTable(
     phone: text("phone"),
     wechat: text("wechat"),
     jobTitle: text("job_title").notNull().default("other"),
-    systemRole: text("system_role"),
     employmentStatus: text("employment_status").notNull().default("employed"),
     accountStatus: text("account_status").notNull().default("disabled"),
     duties: text("duties"),
@@ -41,13 +40,18 @@ export const users = sqliteTable(
       onDelete: "set null",
     }),
     deletedAt: integer("deleted_at"),
+    // K69：0036 用列级替换扩 CHECK（admin/operator/assistant/intern），列随之挪到表尾
+    systemRole: text("system_role"),
   },
   (t) => [
     check(
       "users_job_title_check",
       sql`"job_title" IN ('ip','partner','ops','assistant','content','other','part_time_helper','intern')`,
     ),
-    check("users_system_role_check", sql`"system_role" IN ('admin','operator','assistant')`),
+    check(
+      "users_system_role_check",
+      sql`"system_role" IN ('admin','operator','assistant','intern')`,
+    ),
     check(
       "users_employment_status_check",
       sql`"employment_status" IN ('employed','handing_over','left')`,

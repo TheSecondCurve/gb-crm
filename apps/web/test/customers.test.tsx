@@ -180,12 +180,12 @@ describe("客户信息页", () => {
     await waitFor(() => expect(calls.some((c) => c.url.includes("pageSize=50"))).toBe(true));
   });
 
-  it("assistant：无新增/删除按钮，归属人列只读（K31）", async () => {
+  it("assistant：可见「新增」（K69），无删除按钮，归属人列只读（K31 的 updateOwners）", async () => {
     mockCustomersApi(assistantMe);
     renderApp("/customers");
     await screen.findByText("张三");
 
-    expect(screen.queryByRole("button", { name: "新增" })).toBeNull();
+    expect(screen.getByRole("button", { name: "新增" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
 
     // 归属人双击无编辑器

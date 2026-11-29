@@ -15,7 +15,11 @@ export const jobTitleSchema = z.enum([
 ]);
 export type JobTitle = z.infer<typeof jobTitleSchema>;
 
-export const systemRoleSchema = z.enum(["admin", "operator", "assistant"]);
+/**
+ * 系统角色（登录权限；与 job_title 岗位展示无关，K10）。
+ * K69 加第四档 intern（实习生）：语料/素材入库角色——对客户「按点操作」（lookup/read/create/update），不可批量取。
+ */
+export const systemRoleSchema = z.enum(["admin", "operator", "assistant", "intern"]);
 export type SystemRole = z.infer<typeof systemRoleSchema>;
 
 export const employmentStatusSchema = z.enum(["employed", "handing_over", "left"]);

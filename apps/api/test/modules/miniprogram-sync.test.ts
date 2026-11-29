@@ -177,7 +177,7 @@ function readSyncConfig(db: Db): Record<string, unknown> {
   return JSON.parse(row!.value) as Record<string, unknown>;
 }
 
-async function loginAsRole(role: "admin" | "operator" | "assistant") {
+async function loginAsRole(role: "admin" | "operator" | "assistant" | "intern") {
   const username = `u-${role}`;
   await seedUser(tmp.db, { username, systemRole: role, nickname: `昵称-${role}` });
   return loginAs(app, username, "password123");
@@ -226,13 +226,17 @@ const allCustomers = () => tmp.db.select().from(customers).all();
 // ---- 创建闸 ----
 
 describe("小程序客户同步 · 创建闸", () => {
-  it("assistant → 403；operator / admin → 201", async () => {
+  it("intern → 403（无 jobs 权限）；assistant / operator / admin → 201（按 customers.create 把关，K69 起助手也有）", async () => {
     seedSyncConfig(tmp.db);
+    const intern = await loginAsRole("intern");
+    expect(
+      (await post("/api/v1/background-jobs", intern, { type: "miniprogram-users-sync" })).statusCode,
+    ).toBe(403);
     const assistant = await loginAsRole("assistant");
     expect(
       (await post("/api/v1/background-jobs", assistant, { type: "miniprogram-users-sync" }))
         .statusCode,
-    ).toBe(403);
+    ).toBe(201);
     const operator = await loginAsRole("operator");
     expect(
       (await post("/api/v1/background-jobs", operator, { type: "miniprogram-users-sync" }))
