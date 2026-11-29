@@ -1,30 +1,40 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { PAGE_GROUPS, PAGE_REGISTRY } from "@gb-crm/shared";
+import {
+  PAGE_ACCESS_ROLES,
+  PAGE_GROUPS,
+  PAGE_REGISTRY,
+  systemRoleLabels,
+  type PageAccessRole,
+} from "@gb-crm/shared";
 
 import { api, ApiError } from "../api/client";
 import { useToast } from "./Toast";
 
-type RoleKey = "operator" | "assistant";
+// K69：可配置角色与角色名都取 shared（PAGE_ACCESS_ROLES / systemRoleLabels），这里不再手写角色清单
+type RoleKey = PageAccessRole;
 
 interface PageAccessDto {
   roles: Record<RoleKey, { allowed: string[]; enabled: string[] }>;
 }
 
-const ROLE_LABELS: Record<RoleKey, string> = { operator: "团队运营", assistant: "兼职助手" };
-const ROLES: RoleKey[] = ["operator", "assistant"];
+const ROLES: readonly RoleKey[] = PAGE_ACCESS_ROLES;
+
+/** 各角色本地勾选集的空壳 */
+function emptyEnabled(): Record<RoleKey, string[]> {
+  const out = {} as Record<RoleKey, string[]>;
+  for (const r of ROLES) out[r] = [];
+  return out;
+}
 
 /**
  * 角色页面权限（admin only，/settings?tab=roles）。
- * 只配 operator / assistant；admin 固定全量。安全层仍由后端 can() 兜底（配置只能收缩、不能越权）。
+ * 只配非 admin 角色（operator / assistant / intern）；admin 固定全量。安全层仍由后端 can() 兜底（配置只能收缩、不能越权）。
  */
 export function RolesTab() {
   const showToast = useToast();
   const queryClient = useQueryClient();
-  const [enabled, setEnabled] = useState<Record<RoleKey, string[]>>({
-    operator: [],
-    assistant: [],
-  });
+  const [enabled, setEnabled] = useState<Record<RoleKey, string[]>>(emptyEnabled);
   const [initialized, setInitialized] = useState(false);
 
   const { data } = useQuery({
@@ -35,10 +45,9 @@ export function RolesTab() {
   // 首次拿到服务端 enabled 状态时初始化本地勾选（之后以本地编辑为准）
   useEffect(() => {
     if (data && !initialized) {
-      setEnabled({
-        operator: data.roles.operator.enabled,
-        assistant: data.roles.assistant.enabled,
-      });
+      const next = emptyEnabled();
+      for (const r of ROLES) next[r] = data.roles[r]?.enabled ?? [];
+      setEnabled(next);
       setInitialized(true);
     }
   }, [data, initialized]);
@@ -59,9 +68,7 @@ export function RolesTab() {
 
   const save = async () => {
     try {
-      await api.patch("/system/page-access", {
-        roles: { operator: enabled.operator, assistant: enabled.assistant },
-      });
+      await api.patch("/system/page-access", { roles: enabled });
       await queryClient.invalidateQueries({ queryKey: ["system", "page-access"] });
       showToast("已保存角色页面权限");
     } catch (err) {
@@ -71,6 +78,8 @@ export function RolesTab() {
 
   if (!data) return null; // 首次加载中（管理页数据量小，无需占位骨架）
 
+  const configurableNames = ROLES.map((r) => `「${systemRoleLabels[r]}」`).join("");
+
   return (
     <div className="settings-section">
       <div className="card">
@@ -79,7 +88,7 @@ export function RolesTab() {
         </div>
         <div className="card-body">
           <p className="role-access-hint">
-            管理员固定拥有全部页面；下方仅可调整「团队运营」「兼职助手」。勾选只在该角色数据权限允许的范围内收缩，不会越权赋予。
+            管理员固定拥有全部页面；下方仅可调整{configurableNames}。勾选只在该角色数据权限允许的范围内收缩，不会越权赋予。
           </p>
           {PAGE_GROUPS.map((group) => {
             const pages = PAGE_REGISTRY.filter((p) => p.menu && p.group === group).sort(
@@ -94,7 +103,7 @@ export function RolesTab() {
                     <tr>
                       <th>页面</th>
                       {ROLES.map((r) => (
-                        <th key={r}>{ROLE_LABELS[r]}</th>
+                        <th key={r}>{systemRoleLabels[r]}</th>
                       ))}
                     </tr>
                   </thead>
@@ -108,7 +117,7 @@ export function RolesTab() {
                             <td key={r}>
                               <input
                                 type="checkbox"
-                                aria-label={`${ROLE_LABELS[r]}可访问${p.label}`}
+                                aria-label={`${systemRoleLabels[r]}可访问${p.label}`}
                                 disabled={!allowed}
                                 checked={isChecked(r, p.key)}
                                 onChange={() => toggle(r, p.key)}

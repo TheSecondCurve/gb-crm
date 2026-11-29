@@ -4,7 +4,7 @@
 // channelId → 来源渠道（customer_source_channels）包含该渠道即命中。
 import { and, asc, count, desc, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
 
-import type { CustomerListQuery } from "@gb-crm/shared";
+import type { CustomerListQuery, CustomerLookupQuery } from "@gb-crm/shared";
 
 import type { Db } from "../../db/client.js";
 import {
@@ -39,7 +39,13 @@ const SORT_COLUMNS = {
   nickname: customers.nickname,
 } as const;
 
-function listWhere(query: CustomerListQuery): SQL | undefined {
+/** 列表 WHERE 的入参（点查只传 q，其余过滤缺席） */
+type ListWhereInput = Pick<
+  CustomerListQuery,
+  "q" | "customerType" | "ownerId" | "channelId" | "tagId"
+>;
+
+function listWhere(query: ListWhereInput): SQL | undefined {
   const conditions: SQL[] = [isNull(customers.deletedAt)];
   const fuzzy = fuzzyWhere(query.q ?? "", SEARCH_COLUMNS);
   if (fuzzy) conditions.push(fuzzy);
@@ -98,6 +104,27 @@ export function listAllCustomers(db: Db, query: CustomerListQuery): CustomerRow[
     .where(listWhere(query))
     .orderBy(dir(sortCol), desc(customers.id))
     .all();
+}
+
+/**
+ * K69 点查：与列表同一模糊 WHERE（只收 q），排序固定 updatedAt DESC 并列 id DESC
+ *（最近入库的先出现，且不接受 sort/order——点查不给「按条件取集合」的旋钮）。
+ */
+export function lookupCustomers(
+  db: Db,
+  query: CustomerLookupQuery,
+): { rows: CustomerRow[]; total: number } {
+  const where = listWhere({ q: query.q });
+  const rows = db
+    .select()
+    .from(customers)
+    .where(where)
+    .orderBy(desc(customers.updatedAt), desc(customers.id))
+    .limit(query.pageSize)
+    .offset(toOffset(query.page, query.pageSize))
+    .all();
+  const total = db.select({ value: count() }).from(customers).where(where).get()?.value ?? 0;
+  return { rows, total };
 }
 
 /** 含软删行（OCC 失败时区分 404 与 409 用） */

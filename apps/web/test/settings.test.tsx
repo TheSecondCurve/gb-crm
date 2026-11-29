@@ -207,7 +207,7 @@ describe("系统设置页", () => {
     expect(screen.getByText("启用")).toBeTruthy();
   });
 
-  it("admin：角色权限 tab 可勾选收缩并保存（operator 允许集内）", async () => {
+  it("admin：角色权限 tab 三列（运营/助手/实习生）可勾选收缩并保存（operator 允许集内）", async () => {
     const calls: Call[] = [];
     mockFetch((url, init) => {
       const method = init?.method ?? "GET";
@@ -227,6 +227,11 @@ describe("系统设置页", () => {
                   allowed: canAllowedPageKeys("assistant"),
                   enabled: canAllowedPageKeys("assistant"),
                 },
+                // K69：实习生列——允许集只有资料专区 / 素材库 / 客户标签词表
+                intern: {
+                  allowed: canAllowedPageKeys("intern"),
+                  enabled: canAllowedPageKeys("intern"),
+                },
               },
             },
           },
@@ -238,14 +243,24 @@ describe("系统设置页", () => {
     renderApp("/settings?tab=roles");
     const cb = await screen.findByRole("checkbox", { name: "团队运营可访问客户信息" });
     expect(cb).toBeTruthy();
-    fireEvent.click(cb); // 取消勾选客户信息
+    // 实习生列：三页可勾；「客户信息」不在其允许集 → 禁用
+    expect(screen.getByRole("checkbox", { name: "实习生可访问资料专区" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "实习生可访问素材库" }).hasAttribute("disabled")).toBe(false);
+    const internCustomers = screen.getByRole("checkbox", { name: "实习生可访问客户信息" });
+    expect(internCustomers.hasAttribute("disabled")).toBe(true);
+    expect(internCustomers.hasAttribute("checked")).toBe(false);
+    fireEvent.click(cb); // 取消勾选运营的客户信息
 
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => {
       const p = calls.find((c) => c.method === "PATCH" && c.url === "/api/v1/system/page-access");
       expect(p).toBeTruthy();
       expect(JSON.parse(String(p?.body))).toEqual({
-        roles: { operator: ["my-customers"], assistant: canAllowedPageKeys("assistant") },
+        roles: {
+          operator: ["my-customers"],
+          assistant: canAllowedPageKeys("assistant"),
+          intern: canAllowedPageKeys("intern"),
+        },
       });
     });
   });

@@ -745,6 +745,10 @@ textarea { resize: vertical; }
 .chip-remove { margin-left: -1px; border: none; background: none; color: var(--text-3); cursor: pointer; font-size: 13px; padding: 0 2px; display: inline-flex; align-items: center; border-radius: 0; }
 .chip-remove:hover { background: none; border-color: transparent; transform: none; box-shadow: none; }
 
+/* K69：chip 内的编辑入口（与 .chip-remove 同形，排在它前面） */
+.chip-edit { margin-left: 4px; border: none; background: none; color: var(--text-3); cursor: pointer; font-size: 13px; padding: 0 2px; display: inline-flex; align-items: center; border-radius: 0; }
+.chip-edit:hover { background: none; border-color: transparent; transform: none; box-shadow: none; color: var(--brand-deep); }
+
 .chip-add { cursor: pointer; }
 
 .settings-section { display: flex; flex-direction: column; gap: 16px; }
@@ -806,6 +810,9 @@ textarea { resize: vertical; }
 .entity-picker-option.active { background: var(--brand-soft); color: var(--brand-deep); }
 
 .entity-picker-empty { padding: 6px 8px; font-size: 12px; color: var(--text-3); }
+
+/* K69：候选行的辅助信息（客户点查的脱敏联系方式） */
+.entity-picker-hint { color: var(--text-3); font-size: 12px; margin-left: 4px; }
 
 /* 资料全文编辑页：顶栏 sticky + 编辑区撑满剩余高度 */
 .material-editor { display: flex; flex-direction: column; height: calc(100vh - 108px); }

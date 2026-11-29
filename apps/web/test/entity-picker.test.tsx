@@ -1,9 +1,9 @@
 // EntityPicker：搜索防抖出选项 → 点击添加 chip → × 移除；换搜索词已选 chips 保留；
 // 单选模式选中替换 / × 清空；键盘 ↑↓/Enter 选择；已选滤除；Esc 收起。
 // 受控组件：用有状态壳模拟父级回写 selectedIds。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { EntityPicker } from "../src/components/EntityPicker";
 import type { RelationOption } from "../src/components/DataGrid/DataGrid";
@@ -120,5 +120,132 @@ describe("EntityPicker", () => {
 
     fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+});
+
+// K69：无 customers.list 的角色（实习生）选客户走点查接口——必须带关键字。
+describe("EntityPicker · minSearchLength / onEdit / hint（K69）", () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("minSearchLength=2：聚焦与单字都不调 loader，提示先输入；满 2 字才请求", async () => {
+    const spy = vi.fn(loader);
+    render(
+      <EntityPicker
+        loader={spy}
+        cache={new Map<number, string>()}
+        selectedIds={[]}
+        onChange={() => undefined}
+        minSearchLength={2}
+        ariaLabel="搜索客户"
+      />,
+    );
+    const input = screen.getByLabelText("搜索客户");
+
+    fireEvent.focus(input);
+    expect(await screen.findByText("输入至少 2 个字搜索")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "张" } });
+    await sleep(450); // 越过 300ms 防抖
+    expect(spy).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "张三" } });
+    expect(await screen.findByRole("option", { name: "张三" })).toBeTruthy();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toBe("张三");
+  });
+
+  it("从满字数删回单字：候选清空、重新提示，旧选项不残留", async () => {
+    render(
+      <EntityPicker
+        loader={loader}
+        cache={new Map<number, string>()}
+        selectedIds={[]}
+        onChange={() => undefined}
+        minSearchLength={2}
+        ariaLabel="搜索客户"
+      />,
+    );
+    const input = screen.getByLabelText("搜索客户");
+    fireEvent.change(input, { target: { value: "张三" } });
+    expect(await screen.findByRole("option", { name: "张三" })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "张" } });
+    await waitFor(() => expect(screen.queryByRole("option", { name: "张三" })).toBeNull());
+    expect(screen.getByText("输入至少 2 个字搜索")).toBeTruthy();
+  });
+
+  it("loader 抛错 / 422 不产生未处理拒绝：下拉显示「无匹配项」", async () => {
+    const rejecting = vi.fn(() => Promise.reject(new Error("HTTP 422")));
+    render(
+      <EntityPicker
+        loader={rejecting}
+        cache={new Map<number, string>()}
+        selectedIds={[]}
+        onChange={() => undefined}
+        ariaLabel="搜索客户"
+      />,
+    );
+    fireEvent.focus(screen.getByLabelText("搜索客户"));
+    await waitFor(() => expect(rejecting).toHaveBeenCalledTimes(1)); // 防抖后确实请求了
+    expect(screen.getByText("无匹配项")).toBeTruthy();
+  });
+
+  it("选项 hint：候选行显示「昵称 · 脱敏联系方式」；chip 只显示 label", async () => {
+    const hinted = () =>
+      Promise.resolve([
+        { id: 7, label: "小白", hint: "****5678 / xi***wx" },
+        { id: 8, label: "小白", hint: null },
+      ]);
+    function Controlled() {
+      const [ids, setIds] = useState<number[]>([]);
+      const [cache] = useState(() => new Map<number, string>());
+      return (
+        <EntityPicker
+          loader={hinted}
+          cache={cache}
+          selectedIds={ids}
+          onChange={setIds}
+          ariaLabel="搜索客户"
+        />
+      );
+    }
+    render(<Controlled />);
+    fireEvent.focus(screen.getByLabelText("搜索客户"));
+    const first = await screen.findByRole("option", { name: "小白 · ****5678 / xi***wx" });
+    expect(first.querySelector(".entity-picker-hint")?.textContent).toBe("· ****5678 / xi***wx");
+    expect(screen.getByRole("option", { name: "小白" })).toBeTruthy(); // 无 hint 的不加点缀
+
+    fireEvent.mouseDown(first);
+    // hint 不进 chip：chip 的文本只有昵称（通过它的「移除」按钮定位，避开下拉里的同名候选）
+    const chip = await screen.findByRole("button", { name: "移除 小白" }).then((b) => b.closest(".chip"));
+    expect(chip?.textContent).toBe("小白");
+  });
+
+  it("onEdit：已选 chip 出现「编辑」按钮并回传 id；不传 onEdit 则没有该按钮", async () => {
+    const onEdit = vi.fn();
+    render(
+      <EntityPicker
+        loader={loader}
+        cache={new Map<number, string>([[1, "张三"]])}
+        selectedIds={[1]}
+        onChange={() => undefined}
+        onEdit={onEdit}
+        ariaLabel="搜索客户"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "编辑 张三" }));
+    expect(onEdit).toHaveBeenCalledWith(1);
+
+    cleanup();
+    render(
+      <EntityPicker
+        loader={loader}
+        cache={new Map<number, string>([[1, "张三"]])}
+        selectedIds={[1]}
+        onChange={() => undefined}
+        ariaLabel="搜索客户"
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "编辑 张三" })).toBeNull();
+    expect(screen.getByRole("button", { name: "移除 张三" })).toBeTruthy();
   });
 });

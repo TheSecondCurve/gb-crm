@@ -24,6 +24,7 @@ import type {
 import {
   canAllowedPageKeys,
   computeEffectivePages,
+  PAGE_ACCESS_ROLES,
   type PageAccessConfig,
   type PageAccessGet,
   type PageAccessPatch,
@@ -65,7 +66,8 @@ import {
   type S3CredentialsValue,
 } from "./repo.js";
 
-const CONFIGURABLE_ROLES = ["operator", "assistant"] as const;
+/** 参与页面权限配置的角色（shared 单一来源；K69 起含 intern）。admin 固定全量，不在此列 */
+const CONFIGURABLE_ROLES = PAGE_ACCESS_ROLES;
 
 /** 掩码规则通用（LLM apiKey / S3 secretAccessKey）：≤8 位全遮，否则首 4…末 4 */
 export function maskSecret(key: string | null): string | null {
@@ -118,18 +120,22 @@ function assertAllowedPageKeys(role: SystemRole, keys: string[]): PageKey[] {
   return keys as PageKey[];
 }
 
+/** 单角色的「硬下限允许 / 配置后生效」页面集 */
+function pageStateOf(role: SystemRole, config: PageAccessConfig | undefined) {
+  return {
+    allowed: canAllowedPageKeys(role),
+    enabled: computeEffectivePages(role, config),
+  };
+}
+
+// 角色键显式列出（不用循环 + 断言）：漏一个由 PageAccessGet 的类型在编译期报出，与 shared 的 schema 对齐
 export function getPageAccessMatrix(db: Db): PageAccessGet {
   const config = getPageAccessConfig(db);
   return {
     roles: {
-      operator: {
-        allowed: canAllowedPageKeys("operator"),
-        enabled: computeEffectivePages("operator", config),
-      },
-      assistant: {
-        allowed: canAllowedPageKeys("assistant"),
-        enabled: computeEffectivePages("assistant", config),
-      },
+      operator: pageStateOf("operator", config),
+      assistant: pageStateOf("assistant", config),
+      intern: pageStateOf("intern", config),
     },
   };
 }

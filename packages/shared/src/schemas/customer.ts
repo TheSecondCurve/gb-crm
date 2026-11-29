@@ -54,6 +54,18 @@ export const customerListQuerySchema = pageQuerySchema.extend({
 });
 export type CustomerListQuery = z.infer<typeof customerListQuerySchema>;
 
+/**
+ * K69 客户点查（GET /customers/lookup，ACL `customers.lookup`）：
+ * 给「入库时要选人、但不能批量取客户」的角色（intern）用。与列表同一模糊 WHERE，但
+ * q 必填且去空格后 ≥2 字、pageSize ≤10、响应只回脱敏投影——不给泛条件入口。
+ * 列表专属过滤（ownerId / channelId / tagId / customerType / sort）有意不收。
+ */
+export const customerLookupQuerySchema = pageQuerySchema.extend({
+  q: z.string().trim().min(2, "请输入至少 2 个字").max(200),
+  pageSize: z.coerce.number().int().min(1).max(10).default(10),
+});
+export type CustomerLookupQuery = z.infer<typeof customerLookupQuerySchema>;
+
 /** K51 批量打标任务结果（存入 background_jobs.result）：逐客户串行，LLM 失败收集明细 */
 export const tagFailureSchema = z.object({
   customerId: z.number().int(),

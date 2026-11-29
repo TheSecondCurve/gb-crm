@@ -35,6 +35,15 @@ export const operatorMe: Me = {
   impersonatedBy: null,
   pages: canAllowedPageKeys("operator") as string[],
 };
+/** K69：实习生（只有资料专区 / 素材库 / 客户标签词表三页） */
+export const internMe: Me = {
+  id: 4,
+  username: "intern",
+  nickname: "实习生",
+  systemRole: "intern",
+  impersonatedBy: null,
+  pages: canAllowedPageKeys("intern") as string[],
+};
 
 /** K49：扮演中的 me（真实身份是 admin，当前以 target 身份操作） */
 export const impersonatingMe: Me = {

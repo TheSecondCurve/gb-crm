@@ -4,18 +4,35 @@
 // K58：资料标签 = 词表 chips 选择 + newTagNames 随手建词（新词虚线 chip 区分）；动过标签区才提交
 // tagIds/newTagNames 两键（tagIds 整表替换、[] 清空），新建模式无选择时省略。
 // 修改模式提交带 updatedAt（行级 OCC）；校验失败/409 由调用方 toast。
-import { useEffect, useRef, useState, type FormEvent } from "react";
+// K69：客户选择按角色取数——有 customers.list 走列表 loader；没有（实习生）走点查接口且至少输 2 字。
+// 交付单选择只对有 deliveries.list 的角色显示。就地「新建客户 / 编辑客户」打开嵌套的
+// RecordFormModal（复用客户列定义；没有 channels.list 时去掉来源渠道字段），创建后自动选中。
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { X } from "@phosphor-icons/react";
-import { MATERIAL_FILE_KIND, MATERIAL_TEXT_KINDS, materialKindLabels } from "@gb-crm/shared";
+import { UserPlus, X } from "@phosphor-icons/react";
+import {
+  can,
+  MATERIAL_FILE_KIND,
+  MATERIAL_TEXT_KINDS,
+  materialKindLabels,
+} from "@gb-crm/shared";
 
-import { api } from "../api/client";
-import type { MaterialDetailDto, TagDto } from "../api/types";
+import { api, ApiError } from "../api/client";
+import type { CustomerDto, MaterialDetailDto, TagDto } from "../api/types";
+import { useAuth } from "../auth/AuthProvider";
 import { optionsOf } from "../columns/common";
-import { customerLabelCache, customerOptionsLoader, deliveryLabelCache, deliveryOptionsLoader } from "../columns/relation";
+import { customerColumns } from "../columns/customers";
+import {
+  customerLabelCache,
+  customerLookupOptionsLoader,
+  customerOptionsLoader,
+  deliveryLabelCache,
+  deliveryOptionsLoader,
+} from "../columns/relation";
 import { EntityPicker } from "./EntityPicker";
 import { Modal } from "./Modal";
+import { RecordFormModal } from "./RecordFormModal";
 import { useToast } from "./Toast";
 
 interface MaterialFormModalProps {
@@ -40,7 +57,65 @@ const MAX_NEW_TAGS = 10;
 export function MaterialFormModal({ title, material, fixedDeliveryId, defaultKind, defaultFolderId, busy, onClose, onSubmit }: MaterialFormModalProps) {
   const showToast = useToast();
   const navigate = useNavigate();
+  const { me } = useAuth();
+  const role = me?.systemRole ?? null;
   const editing = material != null;
+
+  // K69：客户选择取数方式 / 交付单选择是否可见，都按 can() 算（不在 UI 里写角色名）
+  const canListCustomers = can(role, "customers", "list");
+  const canPickDelivery = can(role, "deliveries", "list");
+  const canCreateCustomer = can(role, "customers", "create");
+  const canEditCustomer = can(role, "customers", "update");
+
+  // 就地新建 / 编辑客户：null = 关闭；row=null 新建，row=客户行 = 修改
+  const [customerForm, setCustomerForm] = useState<{ row: CustomerDto | null } | null>(null);
+  const [customerBusy, setCustomerBusy] = useState(false);
+  // 表单字段复用客户列定义；来源渠道要查渠道列表，没有 channels.list 的角色不给这个字段
+  const customerFormColumns = useMemo(
+    () =>
+      customerColumns(role).filter(
+        (c) => c.key !== "sourceChannels" || can(role, "channels", "list"),
+      ),
+    [role],
+  );
+
+  const openCustomerEdit = async (id: number) => {
+    try {
+      // client.ts 返回的是整个信封 { data, meta }，调用方自己取 data
+      const res = await api.get<{ data: CustomerDto }>(`/customers/${id}`);
+      const dto = res?.data;
+      if (!dto) return;
+      customerLabelCache.set(dto.id, dto.nickname);
+      setCustomerForm({ row: dto });
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "客户信息加载失败");
+    }
+  };
+
+  const submitCustomer = async (body: Record<string, unknown>) => {
+    const row = customerForm?.row ?? null;
+    setCustomerBusy(true);
+    try {
+      const res = row
+        ? await api.patch<{ data: CustomerDto }>(`/customers/${row.id}`, body)
+        : await api.post<{ data: CustomerDto }>("/customers", body);
+      const saved = res?.data;
+      if (!saved) return;
+      customerLabelCache.set(saved.id, saved.nickname);
+      if (row === null) {
+        // 新建：直接挂到本份资料上
+        setSelected((prev) => (prev.includes(saved.id) ? prev : [...prev, saved.id]));
+        showToast(`已新建客户「${saved.nickname}」`);
+      } else {
+        showToast("客户信息已保存");
+      }
+      setCustomerForm(null);
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "保存失败，请稍后重试");
+    } finally {
+      setCustomerBusy(false);
+    }
+  };
 
   // 编辑模式：把已有交付/客户 id→label 预填进缓存，EntityPicker chips 直接有名字
   if (material?.delivery && !deliveryLabelCache.has(material.delivery.id)) {
@@ -206,6 +281,7 @@ export function MaterialFormModal({ title, material, fixedDeliveryId, defaultKin
   };
 
   return (
+    <>
     <Modal title={title} onClose={onClose} form>
       <form className="form-grid" onSubmit={handleSubmit}>
         <label className="field">
@@ -268,7 +344,7 @@ export function MaterialFormModal({ title, material, fixedDeliveryId, defaultKin
             <input autoComplete="off" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
           </label>
         )}
-        {!lockDelivery && (
+        {!lockDelivery && canPickDelivery && (
           <div className="field field-span">
             关联交付单
             <EntityPicker
@@ -283,15 +359,31 @@ export function MaterialFormModal({ title, material, fixedDeliveryId, defaultKin
           </div>
         )}
         <div className="field field-span">
-          关联客户（{selected.length} 人）
+          <div className="field-inline">
+            关联客户（{selected.length} 人）
+            {canCreateCustomer && (
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setCustomerForm({ row: null })}
+              >
+                <UserPlus weight="bold" aria-hidden /> 新建客户
+              </button>
+            )}
+          </div>
           <EntityPicker
-            loader={customerOptionsLoader}
+            loader={canListCustomers ? customerOptionsLoader : customerLookupOptionsLoader}
             cache={customerLabelCache}
             selectedIds={selected}
             onChange={setSelected}
-            placeholder="搜索客户…"
+            minSearchLength={canListCustomers ? 0 : 2}
+            onEdit={canEditCustomer ? (id) => void openCustomerEdit(id) : undefined}
+            placeholder={canListCustomers ? "搜索客户…" : "输入客户名字 / 电话 / 微信号搜索…"}
             ariaLabel="搜索客户"
           />
+          {!canListCustomers && (
+            <span className="muted-text">至少输入 2 个字；结果显示的是脱敏联系方式</span>
+          )}
         </div>
         <div className="field field-span">
           资料标签
@@ -390,5 +482,19 @@ export function MaterialFormModal({ title, material, fixedDeliveryId, defaultKin
         </div>
       </form>
     </Modal>
+    {customerForm !== null && (
+      <RecordFormModal
+        title={customerForm.row ? "修改客户" : "新建客户"}
+        columns={customerFormColumns}
+        requiredKeys={["nickname"]}
+        busy={customerBusy}
+        row={customerForm.row ?? undefined}
+        onClose={() => {
+          if (!customerBusy) setCustomerForm(null);
+        }}
+        onSubmit={submitCustomer}
+      />
+    )}
+    </>
   );
 }

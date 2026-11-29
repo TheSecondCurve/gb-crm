@@ -27,6 +27,8 @@ export type Resource = z.infer<typeof resourceSchema>;
 export const actionSchema = z.enum([
   "list",
   "read",
+  // K69：客户点查（GET /customers/lookup）——list 的子能力，给「要选人但不能批量取客户」的角色
+  "lookup",
   "create",
   "update",
   "delete",
@@ -55,8 +57,10 @@ const ALL_CHANNEL_ACTIONS: readonly Action[] = [
   "updateChannelSecrets",
 ];
 const ALL_PRODUCT_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
+// customers：lookup 是 list 的子能力（点查：必须带 q、≤10 条、联系方式脱敏），有 list 的角色都给
 const ALL_CUSTOMER_ACTIONS: readonly Action[] = [
   "list",
+  "lookup",
   "read",
   "create",
   "update",
@@ -129,10 +133,10 @@ const MATRIX: Record<SystemRole, Readonly<Partial<Record<Resource, readonly Acti
     auth: ["setPassword"],
   },
   assistant: {
-    // K31 锁定：assistant 不能 customers.create / customers.updateOwners
-    // K27：assistant 不能 readChannelSecrets / updateChannelSecrets
+    // K31：assistant 不能 customers.updateOwners、不能 readChannelSecrets / updateChannelSecrets。
+    // K69：customers.create 放开（K31 的 create 半条作废）——助手与实习生入库语料时可直接新建客户
     // K42/K44：成交与交付相关只读（list/read）
-    customers: ["list", "read", "update"],
+    customers: ["list", "lookup", "read", "create", "update"],
     channels: ["list", "read", "update"],
     products: ["list", "read"],
     deals: ["list", "read"],
@@ -143,6 +147,17 @@ const MATRIX: Record<SystemRole, Readonly<Partial<Record<Resource, readonly Acti
     dealCommissions: ["list", "read"],
     copywriting: ["list", "read"],
     jobs: ["list", "read", "create", "cancel"],
+    auth: ["setPassword"],
+  },
+  // K69 实习生：语料/素材入库角色。对客户「按点操作」而不是「按条件取集合」——
+  // 只给 lookup 点查、不给 list（客户列表页与全部 xlsx 导出随之 403）；
+  // 素材可增改不可删；交付/成交/渠道/成员/洞察等一律缺席（= deny）。
+  // SQL 端点（agent/routes）与语料同步端点（corpus/routes）另按角色整体拒绝，不走本矩阵。
+  intern: {
+    customers: ["lookup", "read", "create", "update"],
+    customerRecords: ["list", "read", "create", "update"],
+    tags: ["list", "read"],
+    materials: ["list", "read", "create", "update"],
     auth: ["setPassword"],
   },
 };

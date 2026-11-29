@@ -4,7 +4,10 @@ export type GridEditorType = "text" | "textarea" | "select" | "multi" | "relatio
 
 export interface RelationOption {
   id: number;
+  /** chip 上显示的名字 */
   label: string;
+  /** 候选下拉里的辅助信息（K69：客户点查的脱敏联系方式，用于区分重名）；不进 chip */
+  hint?: string | null;
 }
 
 /**

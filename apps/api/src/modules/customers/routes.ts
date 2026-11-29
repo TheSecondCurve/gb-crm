@@ -1,10 +1,14 @@
 // /api/v1/customers 路由（§3：routes 只做 Zod、requireCan、HTTP 映射，不写 SQL）。
-// K31：POST 用 customers.create（assistant 403）；PATCH body 含 ownerId 键时追加
-// customers.updateOwners 门槛（assistant 403，键存在即拦，null 也算），
-// 对齐 channels 的密钥键预检模式，策略唯一来源仍是 shared.can()。
+// - POST 用 customers.create（K69 起 assistant / intern 也可新建）。
+// - K31：body 含 ownerId 键（POST 与 PATCH 同规则，键存在即拦，null 也算）追加
+//   customers.updateOwners 门槛（assistant / intern 403），对齐 channels 的密钥键预检模式。
+// - K69：GET /lookup 点查（customers.lookup）——给「要选人但不能批量取客户」的角色，
+//   q 必填且 ≥2 字、每页 ≤10、只回脱敏投影；注册在 /:id 之前。
+// 策略唯一来源仍是 shared.can()。
 import {
   can,
   customerListQuerySchema,
+  customerLookupQuerySchema,
   customerPatchSchema,
   customerWriteSchema,
 } from "@gb-crm/shared";
@@ -24,6 +28,7 @@ import {
   getCustomerOverviewResult,
   getCustomerResult,
   listCustomersResult,
+  lookupCustomersResult,
   patchCustomer,
 } from "./service.js";
 
@@ -37,7 +42,7 @@ export interface CustomersRoutesOptions {
 
 const idParamSchema = z.object({ id: z.coerce.number().int().positive() });
 
-/** PATCH 含归属人键 → 还需 customers.updateOwners（K31：assistant ✗） */
+/** POST / PATCH body 含归属人键 → 还需 customers.updateOwners（K31：assistant / intern ✗） */
 const OWNER_KEYS = ["ownerId"] as const;
 const requireUpdateOwnersWhenOwnerKeys: preHandlerHookHandler = async (req) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -82,9 +87,20 @@ export function customersRoutes(app: FastifyInstance, opts: CustomersRoutesOptio
     },
   );
 
+  // K69 点查（关联客户选人用）：q 必填且 ≥2 字、每页 ≤10、只回脱敏投影。注册在 /:id 之前。
+  app.get(
+    "/api/v1/customers/lookup",
+    { preHandler: requireCan("customers", "lookup") },
+    async (req) => {
+      const query = customerLookupQuerySchema.parse(req.query ?? {});
+      const { data, total } = lookupCustomersResult(db, query);
+      return { data, meta: listMeta(query.page, query.pageSize, total) };
+    },
+  );
+
   app.post(
     "/api/v1/customers",
-    { preHandler: requireCan("customers", "create") },
+    { preHandler: [requireCan("customers", "create"), requireUpdateOwnersWhenOwnerKeys] },
     async (req, reply) => {
       const body = customerWriteSchema.parse(req.body ?? {});
       const data = createCustomer(db, body, auditCtx(req));
