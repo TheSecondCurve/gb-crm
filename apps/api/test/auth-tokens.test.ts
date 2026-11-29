@@ -249,7 +249,7 @@ describe("read / write 范围", () => {
     });
   });
 
-  it("write 令牌可 POST 客户；仍受 can()：助手 POST 客户 403", async () => {
+  it("write 令牌可 POST 客户；仍受 can()：助手可新建（K69）但 DELETE 与带 ownerId 的新建 403", async () => {
     await seedUser(tmp.db);
     const adminToken = (await mint({ username: "alice", password: "password123", scope: "write" }))
       .json().data.token as string;
@@ -266,14 +266,29 @@ describe("read / write 范围", () => {
     const helperToken = (
       await mint({ username: "helper", password: "password123", scope: "write" })
     ).json().data.token as string;
-    const denied = await app.inject({
+    // K69：助手也能新建客户
+    const helperCreated = await app.inject({
       method: "POST",
       url: "/api/v1/customers",
       headers: bearer(helperToken),
-      payload: { nickname: "助手不该建" },
+      payload: { nickname: "助手建的" },
+    });
+    expect(helperCreated.statusCode).toBe(201);
+    // 但 write scope 不放宽 can()：删除、设归属人仍然 403
+    const denied = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/customers/${created.json().data.id}`,
+      headers: bearer(helperToken),
     });
     expect(denied.statusCode).toBe(403);
     expect(denied.json().error.message).toBe("没有权限执行此操作");
+    const ownerDenied = await app.inject({
+      method: "POST",
+      url: "/api/v1/customers",
+      headers: bearer(helperToken),
+      payload: { nickname: "助手不该设归属人", ownerId: 1 },
+    });
+    expect(ownerDenied.statusCode).toBe(403);
   });
 
   it("cookie 会话不受令牌范围限制（浏览器仍可写）", async () => {

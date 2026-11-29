@@ -64,10 +64,10 @@ Phase 2 表（本设计不建表、不导入）：活动交付 12、内容资产
 推荐映射：
 
 - `job_title`：飞书业务角色（运营身份，展示用）
-- `system_role`：`admin` / `operator` / `assistant`（登录权限；**列可空**，但登录要求非空）
+- `system_role`：`admin` / `operator` / `assistant` / `intern`（登录权限；**列可空**，但登录要求非空。`intern` 见 K69）
 - `employment_status`：`employed` / `handing_over` / `left`（不单独拦截登录）
 - `account_status`：`enabled` / `disabled`（登录闸门之一）
-- 无登录需求的成员（IP、实习生）**仍写入 `users`**，`username` / `password_hash` / `system_role` 为 NULL，`account_status=disabled`，否则渠道负责人与客户归属人无法 FK。
+- 无登录需求的成员（IP、暂不开账号的实习生）**仍写入 `users`**，`username` / `password_hash` / `system_role` 为 NULL，`account_status=disabled`，否则渠道负责人与客户归属人无法 FK。注意岗位 `job_title=intern`（展示）与系统角色 `system_role=intern`（权限，K69）是两回事。
 - 导入时 `employment_status=left` 的行同时把 `account_status` 置 `disabled`；之后两字段独立，在职停用账号被允许。
 
 ---
@@ -130,7 +130,7 @@ Phase 2 表（本设计不建表、不导入）：活动交付 12、内容资产
 | K20 | 生产：同一 Fastify 托管 `/api` + `dist/`，**非 `/api/*` 且非静态文件的 GET 回 `index.html`（SPA fallback）**。进程默认 `HOST=127.0.0.1`。`HOST` 非 loopback 且 `COOKIE_SECURE!==true` 时启动 **warn**，不拒启。部署拓扑见 K32 | 否则生产刷新 `/customers` 404，而 Vite 开发正常。 |
 | K21 | 对外 JSON **一律 camelCase**（含 `sort=updatedAt`）。每资源独立 sort enum。GET list 项 = GET one = PATCH 响应（含展开） | 禁止 snake_case query 混 camelCase body。 |
 | K22 | `@gb-crm/shared`：`exports` 指向 `src/index.ts`；API 用 `tsx` + **NodeNext**；web 用 Vite alias。根 tsconfig **不**设 `moduleResolution: bundler` | bundler resolution 是 Node/Fastify 工作区的常见翻车点。 |
-| K23 | 登录还要求 `system_role ∈ {admin,operator,assistant}`。`null` 角色 `can()` = false | 否则 enabled+密码但无角色的用户能登录，RBAC 无定义。 |
+| K23 | 登录还要求 `system_role ∈ {admin,operator,assistant}`（K69 起加 `intern`）。`null` 角色 `can()` = false | 否则 enabled+密码但无角色的用户能登录，RBAC 无定义。 |
 | K24 | PATCH **内核**：JSON 键存在 → SET（`null` 清空）；键缺席 → 不动。关系数组同理：缺席不动，`[]` 清空。客户端按行串行，每次带上一次 200 的 `updatedAt` | 否则 `partial()` 绑定全列会把未编辑列写成 NULL；Tab 两格自 409。 |
 | K25 | v1 **页面**：`q` + pageSize `<select>` 25/50/100 + 一个类型/状态下拉。API 上的 `ownerId`/`tag`/`channelId` 过滤实现并测，**UI 不做** | core.md 要求可改每页条数；mhtml 分页没有 pageSize，要补。 |
 | K26 | 前端：`react-router-dom` + `QueryClientProvider`。生产 SPA fallback 见 K20 | 目录里曾经漏了这两样。 |
@@ -138,7 +138,7 @@ Phase 2 表（本设计不建表、不导入）：活动交付 12、内容资产
 | K28 | 覆盖率含 plugins/lib；e2e 不挡合并 = 对 `docs/dev.md` 的显式弱化，不是疏忽 | 401/403 路径必须被 80% 门禁罩住。 |
 | K29 | sqlite 文件创建后 `chmod 600`。备份 **只** 用 SQLite `.backup`（或 better-sqlite3 `backup()`）。过期 session 在 login 以及 1% 请求时 GC | 禁止 `cp` 正在 WAL 的库当发布步骤。 |
 | K30 | 单元格编辑深度 = 双击 + 键盘提交，不是完整 spreadsheet | 已关闭的原 Q6。 |
-| K31 | **兼职助手不能** `customers.create`，**不能** `customers.updateOwners`（归属人）。仍可 PATCH 客户其它标量。`can()` 此两格锁定，不是待改默认 | 2026-08-21 产品拍板（原 Q5）。PR 7 测试：assistant POST 403、PATCH ownerIds 403。 |
+| K31 | ~~**兼职助手不能** `customers.create`~~（**已由 K69 作废：助手与实习生都可新建客户；新建 body 带 `ownerId` 键仍走下面的归属人闸**），**不能** `customers.updateOwners`（归属人）。仍可 PATCH 客户其它标量。`can()` 的 updateOwners 格锁定，不是待改默认 | 2026-08-21 产品拍板（原 Q5）。PR 7 测试：assistant POST 403（**K69 起为 201**）、PATCH ownerIds 403。 |
 | K32 | **内网 + Docker**。提供 `Dockerfile` 与 `docker-compose.yml`（PR 14 **必做**）。SQLite **volume 挂载**，不进镜像。可 `HOST=0.0.0.0` 跟在内网 Caddy 后；推荐 `COOKIE_SECURE=true` + HTTPS + `TRUST_PROXY=true`。非 loopback 且未 Secure 仍启动 warn。**不**暴露公网，不追加公网威胁加固 | 2026-08-21 产品/运维拍板（原 Q7）。 |
 | K33 | UI「删除」= 软删。v1 **无**回收站、**无**管理员硬删。`ON DELETE CASCADE`/`SET NULL` 仅 schema 预留，v1 路径永不触发 | 2026-08-21 产品拍板（原 Q9）。 |
 | K34 | 侧栏与登录标题品牌文案锁定为 **「女商 私域运营管理端」** | 2026-08-21 产品拍板（原 Q13）。2026-08-23 品牌改文案；PR 8 曾用「闪光 · 客户运营」。 |
@@ -511,7 +511,7 @@ Skill 包：仓库 `skills/gb-crm/`（`SKILL.md` + `scripts/gb-crm.py`）备用�
 策略是 **数据**，不是散落的 `requireRole` + service 里漏掉的 if。`packages/shared/src/acl.ts`：
 
 ```ts
-export type SystemRole = "admin" | "operator" | "assistant";
+export type SystemRole = "admin" | "operator" | "assistant" | "intern"; // intern 见 K69
 export type Resource = "users" | "channels" | "products" | "customers" | "deals" | "deliveries" | "tags" | "system" | "auth";
 export type Action =
   | "list" | "read" | "create" | "update" | "delete"
@@ -525,8 +525,9 @@ export function can(role: SystemRole | null, resource: Resource, action: Action)
 
 | action | admin | operator | assistant | 备注 |
 | --- | --- | --- | --- | --- |
+| customers lookup（点查） | ✓ | ✓ | ✓ | K69：list 的子能力——`q` 必填 ≥2 字、≤10 条、联系方式脱敏 |
 | customers list/read/update | ✓ | ✓ | ✓ | 助手可改普通字段 |
-| customers create | ✓ | ✓ | **✗** | K31 锁定 |
+| customers create | ✓ | ✓ | ✓ | K31 曾锁定，**K69 放开**；body 含 `ownerId` 键仍需 updateOwners |
 | customers delete | ✓ | ✓ | ✗ | K33 软删 |
 | customers updateOwners | ✓ | ✓ | **✗** | K31 锁定：不可改归属人 |
 | channels list/read/update | ✓ | ✓ | ✓ | 密钥字段另算 |
@@ -553,10 +554,25 @@ export function can(role: SystemRole | null, resource: Resource, action: Action)
 | auth impersonate | ✓ | ✗ | ✗ | K49：扮演用户。stop 例外——不查角色，以会话处于扮演中为唯一准入（否则弱角色无法自行退出） |
 | auth list/revoke | ✓ | ✗ | ✗ | K35 后台治理「授权管理」：admin 列全部 Agent PAT 令牌、吊销任意令牌（系统菜单 `/tokens`）。吊销记 `revoked_at`+`revoked_by`（`0022` 迁移） |
 
-路由：`preHandler: requireCan('customers', 'update')`。PATCH customers 若 body **含** `ownerId`，再加 `requireCan('customers','updateOwners')`。PATCH channels 若含密钥键，再加 `updateChannelSecrets`。测试必须锁住矩阵每一格，至少包括：
+实习生（`intern`，K69）单列一张表——对客户「按点操作」，不是「按条件取集合」：
+
+| action | intern | 备注 |
+| --- | --- | --- |
+| customers lookup / read / create / update | ✓ | 无 list（客户列表与全部 xlsx 导出随 403）、无 delete、无 updateOwners |
+| customerRecords list / read / create / update | ✓ | 嵌套在 `/customers/:customerId/records` 下；无 delete |
+| materials list / read / create / update | ✓ | 资料专区 / 素材库 / 文件夹；**不可删** |
+| tags list / read | ✓ | 入库选词；`newTagNames` 走 `materials.create` 免审批 |
+| auth 改自己密码 | ✓ | |
+| 其余资源 | ✗ | 缺席 = deny |
+| `POST /agent/sql`（读或写） | ✗ | 整体 403，按请求时角色判（K69 ④） |
+| `/corpus/**` | ✗ | 整体 403，先于 corpus 令牌放行（K69 ④） |
+
+路由：`preHandler: requireCan('customers', 'update')`。POST / PATCH customers 若 body **含** `ownerId`，再加 `requireCan('customers','updateOwners')`。PATCH channels 若含密钥键，再加 `updateChannelSecrets`。测试必须锁住矩阵每一格，至少包括：
 
 - assistant PATCH product → 403
-- assistant POST customer → 403（K31）
+- assistant POST customer → 201（K69 放开）；assistant POST customer 带 `ownerId` → 403
+- intern GET customers（列表）/ export.xlsx → 403；intern GET customers/lookup（带 q）→ 200，无 q / 单字 → 422
+- intern POST /agent/sql（read 或 write 令牌）→ 403；intern GET corpus（cookie / 任意令牌档）→ 403
 - assistant PATCH customer `{ nickname, updatedAt }` → 200
 - assistant PATCH customer `{ ownerId, updatedAt }` → 403（K31，null 也算）
 - assistant PATCH deal → 403（K42）
@@ -928,6 +944,7 @@ export const customerListQuerySchema = pageQuerySchema.extend({
 | K65 | **客户邮箱字段（可空标量）**：customers 加 `email TEXT`（`0035_customer_email.sql`，可空、无唯一约束、纯人工维护——K64 小程序同步不写此列）。走 PATCH 内核标准语义（缺席不动 / null 清空）；权限同普通标量（assistant 可改，`customers.update`）；进入列表列 / 新增与全字段编辑弹窗（列驱动）/ 总览页基本信息 / 导出 Excel「邮箱」列 / 圈子工作台可选字段；q 模糊搜索**不含** email（§9 搜索列不变） | 2026-10-13 产品决策（用户要求补邮箱联系方式）。`0035_customer_email.sql` 迁移 |
 | K66 | **视觉语言切换：项目刊物编辑化（Editorial Design）**：整体替换 style.md 旧「女商玄黑/冷灰/冷漆红」为暖纸 `#F3F2ED` / 墨 `#20231F` / 品牌钴蓝 `#344FC4`（点睛 ≤5%）+ 语义三色（ok/warn/bad，危险一律 `--bad` 不再借用 accent）。**实现约束：token 名全部保留**（`--bg/--surface/--ink/--accent/--text-*/--hairline/--note/--line-dark/--on-ink/--cream`），只换值 + 新增 `--panel/--line-strong/--font-display/--bad*/--warn*/--ok*/--brand-*/--shadow-*`；`base.css` 保持全部选择器与几何（DataGrid 冻结列/吸顶/滚动高度/z-index、表单网格、甘特/矩阵坐标），组件层零改动换肤——键盘流、`Ctrl/Cmd+K`、`/` 聚焦、批量操作、分组折叠等交互不受影响。新增：宋体展示标题（页级 `h1` 26px / 登录标语 / 品牌名 / `.stat-value`）、页首重墨上缘线、侧栏由玄黑改纸面「刊物目录」（分组小字距注记 + CSS 计数器真实序号 + 选中品牌浅底/左缘指示条）、按钮/徽章/chip 胶囊化、160–200ms 微动效（路由 `.main` 入场 / 弹层 pop-in）+ 完整 `prefers-reduced-motion` 降级、登录页双栏编辑化封面（表单字段与 accessible name 不变，登录页标题断言随版面更新为「欢迎回来」）。旧 `--muted` 未定义 token 的隐性失效引用（task/meta 类）顺手归一到 `--text-3`；K63 素材库裸色值并入 token。完整规范沉淀在 prd-forge `templates/design-system.md`（七份标准文档之一） | 2026-10-15 产品决策（用户拍板：与 gb-pmo 同风格的编辑化视觉）。推翻 style.md 旧版设计语言 |
 | K68 | **语料同步端点（外部大脑消费的拉模式变更流）**：向外部系统提供带授权 key 的 HTTP 接口获取文本类语料（transcript/text）。① **授权 = corpus 专用 PAT 档**：`token_scope` 加第三档 `corpus`（`0035_corpus_token_scope.sql` 重建 api_tokens：scope CHECK 加 corpus + **expires_at 改可空**），签发即**永不过期**（治理靠 /tokens 吊销 + last_used_at 审计，前缀 `gbcrm_co_`）；session-auth 路径白名单钉死 corpus 令牌**只能** GET/HEAD `/api/v1/corpus/**` + 撤销自己的 DELETE /auth/tokens/:id，其余一律 403「此令牌仅限语料同步接口」——不扩 read 的全站只读面。read PAT 与 cookie（materials 读权限）同样可访问 corpus 端点（不新开 ACL 资源）。② **端点**（`modules/corpus/`，repo 复用 materials 的 searchWhere/liveDeliveryOfKind，装配复用 assembleMaterialDetails 投影——不含内部用户/归档/AI 元数据）：`GET /corpus/documents`（全量=updatedSince 缺席仅 live；增量=live 更新行 + **墓碑行** `{id,deleted:true,updatedAt}`——软删语料进流、**不受 q/标签/交付类型过滤影响**，删除事实必须总能传到消费方）；排序默认 updated_at 升序并列 id 升序（排空顺序，updated_at 单调 + 消费方按 id 幂等 upsert 保证不丢行；order=desc 供反向翻阅）；`meta.nextSince` = 本页最大 updatedAt，翻完所有页用最后一页接力；同毫秒碰撞理论漏行由消费方回退 1s 重叠兜底（幂等）；过滤参数 q（FTS）/tagIds·tagNames AND（K63 同语义：解析不到 → 空结果）/deliveryKind 只作用于 live 行；`include=content` 内联全文（content 缺省 null，只有 contentLength），**此时 pageSize 上限 25**（CORPUS_CONTENT_MAX_PAGE_SIZE，transcript 单条数万字）；`GET /corpus/documents/:id` 单条补拉（恒带 content；软删/非文本 → 404）；`GET /corpus/head` 水位探针（latestUpdatedAt 含已删行——墓碑也推进前沿；liveDocuments 只数 live 文本类）。③ **消费协议**（对接文档伪代码）：watermark=0 → 循环拉 `?updatedSince=watermark&include=content` 翻页 → deleted:true 移除索引 / 否则按 id upsert → 翻完取最后一页 nextSince 为新 watermark，轮询 ≥60s。v1 **不加限流**（SQLite 同步 handler 便宜）。注：K65 文档所引 `0035_customer_email.sql` 实未落库（email 列不存在），0035 号由本迁移占用 | 2026-11-16 产品决策（用户拍板：端点命名 corpus/documents；key 永不失效但保留 lastUsedAt 审计；全量+增量水位接力；不加限流）。`0035_corpus_token_scope.sql` 迁移 |
+| K69 | **实习生角色（第四档 `system_role=intern`）+ 客户点查**：给「整理语料 / 素材入库」的实习生一个能干活、但拿不走客户全量的角色。核心是把客户的**点查**与**批量列表**拆成两个动作——实习生只拿点查。① **矩阵**：新增 `customers.lookup`（list 的子能力，admin/operator/assistant 同给）；`intern` = `customers: lookup/read/create/update`（无 list → 客户列表与全部 xlsx 导出随 403；无 delete / updateOwners）、`customerRecords: list/read/create/update`、`materials: list/read/create/update`（可增改不可删；文件夹可建可改名）、`tags: list/read`、`auth: setPassword`，其余资源缺席 = deny。默认菜单：资料专区 / 素材库 / 客户标签词表（只读，admin 可在角色权限里收缩），登录落地资料专区。② **点查端点** `GET /customers/lookup`（`customers.lookup`，注册在 `/:id` 之前）：与列表同一模糊 WHERE（`listWhere`），但 `q` 必填且去空格后 ≥2 字、`pageSize` ≤10、固定 `updatedAt DESC, id DESC`（不收 sort 与列表过滤），只回脱敏投影 `{ id, nickname, customerType, city, phoneMasked（留尾 4）, wechatMasked（首尾各 2）}`，不经 assemble、不查关联。③ **assistant 放开 `customers.create`**：K31 的 create 半条作废（updateOwners 仍锁）；同时补上新建侧的归属人闸——`POST /customers` body 含 `ownerId` 键（与 PATCH 同规则，null 也算）同样要求 `customers.updateOwners`，否则助手 / 实习生可经新建绕过。连带：按 `customers.create` 把关的 K64 任务 `miniprogram-users-sync` 助手也能手动触发（只新建不覆盖，接受）。④ **两处整体拒绝（不走矩阵）**：`POST /agent/sql` 对 intern 读写一律 403「实习生账号不可使用 SQL 端点，请改用 REST 接口」，放在 parse / prepare **之前**并按请求时角色判（运营被降级后旧令牌立即失效，PRAGMA 也不会执行）；`/corpus/**` 对 intern 一律 403，**先于 corpus 令牌放行**——corpus 档可经 `POST /auth/tokens` 自助签发（端点不限角色），顺序反了实习生就能整库拉走语料。⑤ **读接口限速**（`plugins/read-throttle.ts`，只管 intern 的 GET/HEAD，按 userId 固定窗口、进程内，挂在 session-auth 之后）：客户点查 120/分·1000/时；客户详情（`/customers/*` 其余，含维护记录）30/分·300/时；其它读 300/分·3000/时；`/materials/:id/file` 是相册缩略图流量不计。超限 429 `RATE_LIMITED` + `req.log.warn`（谁、哪档）。定位是绊线不是墙——拆动作堵「一次拿一片」，限速兜「脚本慢慢刷」，挡不住耐心翻页。⑥ **迁移** `0036_system_role_intern.sql`：`users.system_role` 的 CHECK 加 intern 用**列级替换**（stash → `DROP COLUMN` → 带新 CHECK 的 `ADD COLUMN` → 回填 → 删 stash）。**不能照 0035 的重建表写法**：users 被 34 张表 65 处外键引用，`foreign_keys=ON` 下 `DROP TABLE users` 会先隐式 DELETE，把 59 处 `ON DELETE SET NULL` 列清空（实测）；列级替换不重建表，行 / rowid / 索引 / 外键都不动（需 SQLite ≥ 3.35，better-sqlite3 内置 3.53）。`db.test.ts` 在带数据的库上重跑该 SQL 钉死保真。⑦ **前端**：`MaterialFormModal` 的客户选择按 `can()` 取数——有 list 走原 loader，否则走点查且至少 2 字（候选带脱敏联系方式区分重名）；无 `deliveries.list` 时隐藏交付单选择；新增「新建客户」与 chip 上的「编辑」入口（对所有有权限角色显示）打开嵌套 `RecordFormModal`（无 `channels.list` 时去掉来源渠道字段），创建后自动挂上。连带修两个基础问题：`Modal` 每个实例都在 window 捕获阶段监听 Esc，嵌套时一次 Esc 两层全关 → 模块级弹窗栈只让栈顶响应；`EntityPicker` loader 无 `.catch` → 403/422 变未处理拒绝。`RolesTab` 加实习生列（角色与标签取 shared 的 `PAGE_ACCESS_ROLES` / `systemRoleLabels`，替换四处硬编码）。⑧ **pageAccess**：intern 加入可配置角色（`PAGE_ACCESS_ROLES`），默认不收缩。⑨ **Agent**：实习生照常安装 skill、签发 write 令牌（签发流程与端点均不限角色）；SQL 端点拒绝后写操作全部落在受 `can()` 约束的 REST 上（资料 upload / POST / PATCH、客户新建 / PATCH、维护记录 REST），**不需要新令牌档**。skill 0.18.0 加「实习生令牌」节（能力表 + 入库工作流差别：lookup 代替 SQL 定位客户、跳过交付落位与 insights、报告多一块「待运营处理」）。**不做**：行级 ACL、字段级脱敏读（实习生有 `customers.read`，要编辑就得看全）、按内容的审计、e2e 实习生用例；assistant 可经 SQL 端点读全量客户是 K35 既有口子，本次不动 | 2026-11-29 产品决策（用户拍板：实习生可查阅更新全部资料素材并入库；入库时可关联 / 新建 / 补全客户；不可泛条件批量查询或下载客户与资料信息；助手与实习生都可新建客户；实习生可用 skill 入库且安装签发流程不变；素材可更新不可删除）。`0036_system_role_intern.sql` 迁移。skill 0.18.0 实习生令牌节 |
 
 全新库。Drizzle schema 放 `apps/api/src/db/schema.ts`；SQL migration 放 `apps/api/drizzle/`（`0000_init.sql` 主数据，`0001_api_tokens.sql` 为 K35 PAT，`0002_drop_customer_fields.sql` 为 K36 客户字段删除，`0003_drop_feishu_record_ids.sql` 为 K37 三表飞书 id 删除，`0004_drop_feishu_remnants.sql` 为 K38 飞书历史列清理，`0005_single_customer_owner.sql` 为 K39 客户归属人单值，`0006_drop_customer_tags.sql` 为 K40 删客户标签，`0007_customer_social_accounts.sql` 为 K41 客户社交媒体信息表，`0011_deal_amount.sql` 为 K42 成交金额字段，`0012/0013/0014` 为 K44 交付日期/类型分类/交付项排期，`0015_customer_tags_ai.sql` 为 K45–K48 标签词表 + 客户标签 + ai_config + customers.industry，`0016_session_impersonation.sql` 为 K49 admin 扮演用户，`0017_system_configs.sql` 为 K50 通用系统配置表 system_configs（ai_config 迁入 code='llm' 并 drop），`0018_background_jobs.sql` 为 K51 后台任务表，`0019_job_schedules.sql` 为 K52 定时任务调度表，`0020_delivery_materials.sql` 为 K54 交付资料表 + FTS5 虚表，`0021_customer_maintenance_records.sql` 为 K55 客户维护记录表，`0028_delivery_name.sql` 为 K44 交付单名称列，`0029_payout_batches.sql` 为 K59 payout 结算批次表，`0030_copywriting.sql` 为 K60 文案工作台模板词表 + 已保存文案表，`0031_copy_templates_seed.sql` 为 K60+ 初始化——21 条六维度提示词模板种子（源自私董运营文案手册，表空才插不覆盖 UI 维护），`0032_workbench_versions.sql` 为 K61 工作台快照版本表，`0033_customer_insights.sql` 为 K62 客户洞察三表，`0034_material_library.sql` 为 K63 素材库 material_folders + delivery_materials 扩列 + FTS 重建，`0035_corpus_token_scope.sql` 为 K68 api_tokens 重建——scope CHECK 加 corpus 档 + expires_at 改可空）。
 
@@ -1398,7 +1415,7 @@ sqlite3 "$DATABASE_PATH" ".backup '${DATABASE_PATH}.bak-$(date +%F)'"
 
 | 原编号 | 决议 | Key Decision |
 | --- | --- | --- |
-| Q5 | 助手不能建客户、不能改归属人 | K31 |
+| Q5 | 助手不能建客户（**K69 作废**）、不能改归属人 | K31 / K69 |
 | Q7 | 内网 + Docker（sqlite volume；非公网） | K32 |
 | Q9 | 只软删，无硬删/回收站 | K33 |
 | Q13 | 品牌文案「女商 私域运营管理端」 | K34 |
@@ -1531,6 +1548,7 @@ Base 标题：团队核心数据库。摘录 `base_token=IWFEbuZcfalvQus6vkOcJXU
 | system_role | admin | 管理员 |
 | system_role | operator | 团队运营 |
 | system_role | assistant | 兼职助手 |
+| system_role | intern | 实习生（K69） |
 | employment_status | employed | 在职 |
 | employment_status | handing_over | 交接中 |
 | employment_status | left | 已离职 |
@@ -1638,7 +1656,7 @@ K43 初版（已由 K44 重构）：交付项挂成交（`deal_id`，客户从�
 | sourceChannels | 来源渠道 | relation | Y | Y | expansion |
 | id / createdAt / createdBy / updatedBy | | — | N | Y | |
 
-\* assistant：`owner` 只读（K31：`updateOwners` deny）。无「新增」按钮（K31：`create` deny）。删除按钮对助手隐藏（无 `delete`）。
+\* assistant：`owner` 只读（K31：`updateOwners` deny）。有「新增」按钮（K69 放开 `create`；带 `ownerId` 的新建 403）。删除按钮对助手隐藏（无 `delete`）。
 
 社交账号 **不在列表页/导出**（K41：独立表 `customer_social_accounts`，仅数据层 + API；列表页已无标签列（K40），画像/详情页再做 UI）。
 
@@ -1742,7 +1760,7 @@ assistant 全域只读（无新增/修改/删除/动作按钮；甘特/矩阵仅
 
 - **依赖**：PR 6
 - **影响文件**：`modules/customers/**`、`lib/{patch-kernel,assemble}.ts`
-- **说明**：社交账号 / 来源渠道子表 + 归属人单值（K39）、`wechatOpenid`。必测：partial PATCH、`ownerId null` vs `{}`、`socialAccounts []` vs `{}`、双 PATCH 同 `updatedAt` 第二条 409、软删 owner 后 GET `owner:null`（`owner_id` 保留）、**assistant POST 403**、**assistant PATCH ownerId 403**（K31 锁定策略，不是待改默认）、list 带 expansions。
+- **说明**：社交账号 / 来源渠道子表 + 归属人单值（K39）、`wechatOpenid`。必测：partial PATCH、`ownerId null` vs `{}`、`socialAccounts []` vs `{}`、双 PATCH 同 `updatedAt` 第二条 409、软删 owner 后 GET `owner:null`（`owner_id` 保留）、**assistant POST 201（K69 放开）/ 带 ownerId 403**、**assistant PATCH ownerId 403**（K31 锁定策略，不是待改默认）、list 带 expansions。
 
 ### PR 8 — `feat(web): 视觉壳、router、登录`
 

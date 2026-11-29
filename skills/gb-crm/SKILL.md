@@ -1,6 +1,6 @@
 ---
 name: gb-crm
-version: 0.17.0
+version: 0.18.0
 description: >
   女商 私域运营管理端（gb-crm）本机 HTTP 客户端。用 ~/.gb-crm/credentials.json 的 PAT
   通过单一 SQL 端点查询或维护客户、渠道、产品、团队成员、成交记录、交付管理与资料。
@@ -57,14 +57,14 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" me    # 我是谁：id / username / nickn
 python3 "$SKILL_DIR/scripts/gb-crm.py" upload ./录音稿.pdf title="3月下午茶整场" deliveryId=12 customerIds='[3,5]' newTagNames='["下午茶"]'
 ```
 
-文件**必须小于 32MB**（超限请先压缩/拆分）；`title` 必填，`deliveryId`/`folderId` 是数字、`customerIds`/`tagIds`/`newTagNames` 是 JSON 数组字符串；可选 `description=`（文字描述，可被全文搜索）、`folderPath="客户A/下午茶"`（逐级缺则自动建文件夹，优先于 folderId）、`aiEnrich=false`（agent 已自带描述/标签时关掉服务端 AI 识别）；同样需要 admin/operator + write scope。`deliveryId`/`customerIds` 只在资料明确属于某场次/交付时才带（按「资料」一节的规则匹配/新建交付单，主要服务「复杂资料整理入库」场景）；**用户说管理素材/传素材库/归档图片 → 不匹配、不新建、不追问交付单**，按「素材库」节上传。图片入库自动采集像素宽高与 sha256；响应带 `duplicateOfId`（与既有素材同内容的 id，软提示不拦截）。
+文件**必须小于 32MB**（超限请先压缩/拆分）；`title` 必填，`deliveryId`/`folderId` 是数字、`customerIds`/`tagIds`/`newTagNames` 是 JSON 数组字符串；可选 `description=`（文字描述，可被全文搜索）、`folderPath="客户A/下午茶"`（逐级缺则自动建文件夹，优先于 folderId）、`aiEnrich=false`（agent 已自带描述/标签时关掉服务端 AI 识别）；需要 **write scope**（admin / operator / 实习生可写，assistant 对资料只读）。`deliveryId`/`customerIds` 只在资料明确属于某场次/交付时才带（按「资料」一节的规则匹配/新建交付单，主要服务「复杂资料整理入库」场景；**实习生不要带 `deliveryId`**，见「实习生令牌」）；**用户说管理素材/传素材库/归档图片 → 不匹配、不新建、不追问交付单**，按「素材库」节上传。图片入库自动采集像素宽高与 sha256；响应带 `duplicateOfId`（与既有素材同内容的 id，软提示不拦截）。
 
 Windows 上若命令 `python3` 不存在，用 `python` 或 `py`（如 `py "$SKILL_DIR/scripts/gb-crm.py" me`）。脚本本身无第三方依赖，跨平台。
 
 脚本把 SQL 拼成 `POST /api/v1/agent/sql` 的 `{ "sql": "..." }`。
 
 - **读**（`SELECT` / `WITH ... SELECT` / `PRAGMA`）：`{ data: { columns, rows, rowCount, truncated } }`。`rows` 是**数组**（顺序对齐 `columns`），不是对象。最多返回 **1000 行**，超出 `truncated: true`——分页用 `LIMIT/OFFSET` 或加 `WHERE` 收敛，别忘了 `ORDER BY`。
-- **写**（`INSERT/UPDATE/DELETE`）：`{ data: { changes, lastInsertRowid } }`。仅限 **admin/operator + write scope** 令牌，否则 403「仅管理员与运营可执行写 SQL」。**DDL（CREATE/ALTER/DROP）对任何令牌一律 403**「SQL 端点禁止执行 DDL（CREATE / ALTER / DROP）」——端点层已强制，想改表结构走管理端/迁移。
+- **写**（`INSERT/UPDATE/DELETE`）：`{ data: { changes, lastInsertRowid } }`。仅限 **admin/operator + write scope** 令牌，否则 403「仅管理员与运营可执行写 SQL」。**实习生账号（`systemRole=intern`）读写都是 403**「实习生账号不可使用 SQL 端点，请改用 REST 接口」——按「实习生令牌」一节走通用 HTTP。**DDL（CREATE/ALTER/DROP）对任何令牌一律 403**「SQL 端点禁止执行 DDL（CREATE / ALTER / DROP）」——端点层已强制，想改表结构走管理端/迁移。
 - 一次只能**一条语句**（多语句 → 422）。`INSERT ... RETURNING` 算写。
 - 错误信封 `{ error: { code, message } }`：`SQL_ERROR`（422，message 是 sqlite 原文）、`FORBIDDEN`（403）、`VALIDATION`（422）。脚本 stderr 第一行是 `HTTP <status>`；401 时提示重新签发。
 - cookie 会话（web 管理端）不能调这个端点，仅 Bearer PAT。
@@ -77,20 +77,54 @@ Windows 上若命令 `python3` 不存在，用 `python` 或 `py`（如 `py "$SKI
 curl -fsSL http://<crm-host>/agent/login.sh | sh
 ```
 
-本仓库本地开发默认 `http://127.0.0.1:3001`。范围 `read` / `write`：读 SQL 两者都行；写 SQL 要 `write` 且账号是 admin 或 operator。
+本仓库本地开发默认 `http://127.0.0.1:3001`。范围 `read` / `write`：读 SQL 两者都行；写 SQL 要 `write` 且账号是 admin 或 operator。**实习生账号要入库就必须签 `write`**（提示「范围 read / write [read]」时输入 `write`，或先 `export GB_CRM_SCOPE=write`）——`read` 令牌任何写请求都会 403。
 
 本机 python 缺 CA 证书报 `CERTIFICATE_VERIFY_FAILED` 时，优先修证书（macOS python.org 版跑 `Install Certificates.command`）。本脚本（gb-crm.py）**默认已跳过 TLS 校验**，修好证书后可设 `GB_CRM_INSECURE=0` 恢复校验；`login.sh` 签发脚本默认校验，需要时显式 `GB_CRM_INSECURE=1`。跳过校验时中间人可拿到密码/token，别在不可信网络用。
 
 ## 工作守则
 
-1. 先 `me`，记下自己的 `id` 与 `systemRole`。
+1. 先 `me`，记下自己的 `id` 与 `systemRole`。**`systemRole` 是 `intern`（实习生）时，全部操作按下面「实习生令牌」一节执行。**
 2. **「我的」= 等值过滤，不是权限收紧**（助理/运营本身就能读全量，这一步只是按当前账号收敛查询范围）：用户说「我的客户 / 我的成交 / 我负责的 / 我名下的」→ 必须在 SQL 里写 `WHERE owner_id = <自己的 user id>`——这个 id 就是规则 1 里 `me` 拿到的 `id`（`customers.owner_id`、`deals.owner_id` 同理）。用户说「所有客户 / 全部客户 / 客户名单 / 全量」→ **不要**加 owner 过滤，默认只 `WHERE deleted_at IS NULL`。用户说「某人的客户」（如「小王的」）→ 先按昵称查到那个人的 `id`，再用其 `owner_id` 过滤——「我的」永远只等于当前令牌账号自己。拿不准（如「闪光那边的客户」）→ 先复述「只看我名下，还是全部？」确认再查。
 3. 查数据前先看下面的表结构；**默认过滤软删**：`WHERE deleted_at IS NULL`（sessions / api_tokens / delivery_tasks / delivery_customers / delivery_material_customers / delivery_material_tags / channel_owners / customer_source_channels / customer_social_accounts / customer_tags 无此列）。
 4. 写数据只在用户明确要求时做；删除前复述将删的行并得到确认。删除 = **软删**：`UPDATE ... SET deleted_at = <now>`，不要 `DELETE FROM`。用户说「整理入库 / 归档 / 更新客户」即视为对该批资料的明确写授权——同批内各写入动作直接执行，不再逐项复述确认；**删除类操作**仍须确认。
 5. 写时**手动维护** `updated_at = <当前 epoch 毫秒>`、`updated_by = <自己的 user id>`（`me` 拿到）；新建行同理补 `created_at` / `created_by`。
 6. 时间戳一律 **epoch 毫秒**（UTC）。金额 `price_cents` 是**分**，展示元；不要 `yuan * 100` 不 round 就写入。布尔 `is_package` 是 0/1。
 7. 写 SQL 绕过管理端的 PATCH 内核 / OCC / 审计，**只做简单 CRUD**，不要动 `sessions` / `api_tokens`。DDL（CREATE/ALTER/DROP）端点已直接 403，无需也不会执行。
-8. 403 不要换字段重试同一越权操作；需要写权限就让用户换 admin/operator 的 write 令牌重新签发。
+8. 403 不要换字段重试同一越权操作；需要写权限就让用户换 admin/operator 的 write 令牌重新签发。**例外：实习生账号的 403 多数是设计如此**（SQL 端点、客户列表、语料接口、交付/成交等）——按「实习生令牌」一节改走允许的接口或如实告知，不要让实习生去换别人的令牌。
+
+## 实习生令牌（`systemRole=intern`，K69）
+
+实习生是**语料/素材入库**角色：能读、能写资料与素材，入库时能点查 / 新建 / 补全客户；但拿不到客户全量。安装与签发流程和其它角色完全一样（同一条安装命令、同一个 `login.sh`），签发时选 `write`。
+
+**一张表看懂能做什么**（`me` 回 `intern` 就按这张表，其它节的 admin/operator 规则不适用）：
+
+| 要做的事 | 怎么做 | 结果 |
+| --- | --- | --- |
+| 跑 SQL（读或写） | — | **一律 403**，不要试第二次 |
+| 找客户（入库时选人） | `gb-crm.py GET /api/v1/customers/lookup q=<关键字>` | 200。关键字 ≥2 字、每页 ≤10 条，**只回脱敏字段**（`phoneMasked`/`wechatMasked`）；电话 / 微信号直接当 `q` 就是精确命中 |
+| 拉客户名单 / 导出 | — | 403（没有这个能力，也不要想办法绕） |
+| 新建客户 | `gb-crm.py POST /api/v1/customers --json '{"nickname":"…","originStory":"…"}'` | 201。**不要带 `ownerId`**（带了 403） |
+| 改客户 | 先 `GET /api/v1/customers/<id>` 拿 `updatedAt`，再 `PATCH /api/v1/customers/<id> --json '{…,"updatedAt":…}'` | 200。**不要带 `ownerId`**；409 就重读重试一次 |
+| 删客户 / 改归属人 / 来源渠道落位 | — | 403（归运营处理，写进报告） |
+| 写跟进记录 | `gb-crm.py POST /api/v1/customers/<id>/records --json '{"kind":"lead","happenedAt":<ms>,"content":"…"}'` | 201（服务端自动补审计列、刷新 `last_followed_at`） |
+| 客户标签 | 只能挂**已有**的词：`PATCH /api/v1/customers/<id> --json '{"tagIds":[…],"updatedAt":…}'`（词 id 问运营或用已有资料里的） | 200；新词建不了 → 写进报告 |
+| 文本 / 链接类资料 | `gb-crm.py POST /api/v1/materials --json '{"kind":"transcript","title":"…","content":"…","customerIds":[…]}'` | 201。**不要带 `deliveryId`**（没有交付权限） |
+| 文件 / 图片 | `gb-crm.py upload …`（不带 `deliveryId=`） | 201 |
+| 改资料 / 标签 / 归档 | `PATCH /api/v1/materials/<id>`（`description`/`folderId`/`tagIds`/`newTagNames` + `updatedAt`） | 200；`newTagNames` 建资料词免审批 |
+| 文件夹 | `POST /api/v1/material-folders`、`PATCH /api/v1/material-folders/<id>` | 201 / 200；删除 403 |
+| AI 识别重跑 | `POST /api/v1/materials/<id>/enrich` | 200（LLM 未配置 422） |
+| 删资料 / 删文件夹 | — | 403（写进报告让运营删） |
+| 找资料 / 下载 | `GET /api/v1/materials?…`、`gb-crm.py download <id>` | 200 |
+| 交付单 / 交付类型、成交、渠道、产品、成员、洞察、文案、分成、后台任务、语料同步接口 | — | 一律 403 |
+
+**读接口有限速**（按账号计数，超了 429「请求过于频繁，请稍后再试」）：客户点查 120 次/分、客户详情 30 次/分、其它读 300 次/分。正常入库碰不到；碰到 429 就慢下来，**不要换账号、不要循环重试**。
+
+**入库工作流的差别**（其余步骤照「复杂资料整理入库」节）：
+
+- 第 2 步**客户落位**：用 `lookup` 代替 SQL——按线索强弱依次试 `q=<电话>`、`q=<微信号>`、`q=<昵称>`；命中规则不变（精确命中直接落位、多候选落最可能的且不新建、零候选新建）。`lookup` 只回脱敏字段，**要读完整资料（如已有标签、来历）再 `GET /customers/<id>`**。
+- 第 3 步**交付落位**：跳过，`deliveryId` 省略；资料涉及的场次 / 项目写进报告的「存疑项」，让运营补挂。
+- 第 6 步**signals**：实习生没有 insights 权限，不核对也不补录，如实说明「信号由系统自动抽取」即可。
+- 报告里**多列一块「待运营处理」**：没挂上的交付单、建不了的客户标签词、要删的资料、归属与来源渠道。
 
 ## 业务背景：助手号 → 当前管理人 → 归属销售
 
@@ -123,6 +157,8 @@ UPDATE customers SET owner_id = ?, updated_at = ?, updated_by = ? WHERE id = ?;
 ```
 
 边界情况：渠道查不到（名字记错）→ 报出近似候选让用户选；渠道**没有当前管理人**（`channel_owners` 无行）→ 如实告知「该号当前无人认领」，只挂来源渠道、`owner_id` 不动，让用户定夺；渠道有**多个管理人** → 列出全部让用户指定归属销售。反过来，只改归属人不动来源渠道（「这客户转给小王跟」→ 只 `UPDATE customers.owner_id`）、只补来源渠道不动归属人的场景也存在，按用户说的做，不要互相牵连。
+
+**实习生令牌做不了本节**：没有 SQL 权限，归属人（`ownerId`）与来源渠道都改不了（403）。遇到这类请求如实说明「归属需要运营设置」，把渠道名与客户写进报告的「待运营处理」。
 
 ## 客户洞察（K62：口径即 API，**必须走端点，禁止手写 SQL 重算**）
 
@@ -183,9 +219,9 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" download <资料id> [输出路径]   # �
 
 例：用户说「找上次下午茶那张大合影」→ `GET /materials?kind=file&q=大合影&tagNames=下午茶`；结果里每项带 `folder.path`、`imageWidth/Height`、`description`、`aiStatus`、下载走 `download` 子命令。
 
-**文件夹管理**（REST，admin/operator）：`GET /material-folders`（全量树 + 每夹计数）、`POST {name,parentId?}`、`PATCH /:id`（改名/移动，防环 422，OCC updatedAt）、`DELETE /:id`——**仅空文件夹可删**（有直接资料或子文件夹 → 409 带计数）。上传时用 `folderPath` 自动建链即可，不要为归档手写 INSERT 文件夹。
+**文件夹管理**（REST，需 write；admin/operator 全部可做，实习生可建可改名、删除 403）：`GET /material-folders`（全量树 + 每夹计数）、`POST {name,parentId?}`、`PATCH /:id`（改名/移动，防环 422，OCC updatedAt）、`DELETE /:id`——**仅空文件夹可删**（有直接资料或子文件夹 → 409 带计数）。上传时用 `folderPath` 自动建链即可，不要为归档手写 INSERT 文件夹。
 
-**AI 识别（服务端 vision LLM，异步）**：上传后自动跑——描述只填空（人/agent 写过的不覆盖）、标签并集合并（新词免审批）、归档只匹配现有文件夹完整路径（AI 不建目录）。失败可重跑：`POST /materials/:id/enrich`（需 admin/operator + write；配置缺失 422）。识别配置在管理端「系统设置 → 素材识别」（专用 vision LLM，回退系统 LLM）。
+**AI 识别（服务端 vision LLM，异步）**：上传后自动跑——描述只填空（人/agent 写过的不覆盖）、标签并集合并（新词免审批）、归档只匹配现有文件夹完整路径（AI 不建目录）。失败可重跑：`POST /materials/:id/enrich`（需 write；admin/operator/实习生，助手 403；配置缺失 422）。识别配置在管理端「系统设置 → 素材识别」（专用 vision LLM，回退系统 LLM）。
 
 ## 复杂资料整理入库（主工作流）
 
@@ -200,21 +236,22 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" download <资料id> [输出路径]   # �
    - **跟进事件**：每个有时间点的沟通 → 一条维护记录；
    - **交付**：有没有「场次/活动/圈子/咨询期」结构（名称、类别、起止、参与人）？
    - **资料文本**：哪段是录音稿/文本全文，哪个是链接，哪个是本地文件？
-2. **客户落位**（不问，按命中强度直接落位，存疑留到报告）：先 SQL 定位（phone / wechat 精确等值，nickname 精确 → LIKE）——
+2. **客户落位**（不问，按命中强度直接落位，存疑留到报告）：先定位——admin/operator 用 SQL（phone / wechat 精确等值，nickname 精确 → LIKE）；assistant 可用 SQL 或 `GET /api/v1/customers?q=`；**实习生用 `GET /api/v1/customers/lookup q=…`**（见「实习生令牌」）——
    - 精确命中（phone/wechat 完全相等）→ 直接落位，不问；
    - 唯一强候选（nickname 精确或 LIKE 只有一个说得通的）→ 直接落位，报告里标注「按最相似落位，请核对」；
    - 多个候选分不清 → 落到**最可能**的那个（优先级：phone > wechat > nickname 精确 > LIKE），报告列出其余候选；**不新建**（防重复客户）；
-   - 零候选 → 直接 `POST /api/v1/customers` 新建（nickname 必填，来历写进 `originStory`）。
+   - 零候选 → 直接 `POST /api/v1/customers` 新建（nickname 必填，来历写进 `originStory`；assistant / 实习生也可新建（K69），但**都不要带 `ownerId`**，带了 403）。
    要更新字段先 `GET /customers/:id` 拿 `updatedAt` 再 `PATCH`（409 就重读重试一次）。
-3. **交付落位**（仅当资料属于某个场次/项目）：按语义找交付类型（`GET /delivery-types`，咨询/活动/圈子/其他），缺则 `POST /delivery-types {"name":…, "kind":…}`；再 `POST /deliveries {"deliveryTypeId":…, "name":…, "startsAt"?…, "endsAt"?…, "customerIds":[…]}`。
+3. **交付落位**（仅当资料属于某个场次/项目；**实习生跳过本步、`deliveryId` 省略**）：按语义找交付类型（`GET /delivery-types`，咨询/活动/圈子/其他），缺则 `POST /delivery-types {"name":…, "kind":…}`；再 `POST /deliveries {"deliveryTypeId":…, "name":…, "startsAt"?…, "endsAt"?…, "customerIds":[…]}`。
 4. **资料落库**：`transcript`/`text` → `POST /api/v1/materials {"kind","title","content","deliveryId"?,"customerIds":[…]}`（content 全文可上万字）；`audio`/`video`/`link` → 带 `url`；本地文件 → `upload` 子命令（<32MB，支持 `deliveryId=`/`customerIds=`）。
 5. **跟进记录**（基础信息层，**每个沟通事件一条**）：`POST /api/v1/customers/:id/records {"kind","happenedAt","content"}`——咨询产品/表意向 → `lead`（content 写明产品名，规则见「客户维护记录」节）；沟通触点 → `follow_up`；状态变化 → `status_change`；历史时间用 `happenedAt` 补录（epoch ms，「上周三」先换算）。
-6. **signals：不要手工造**。记录、资料、来历/备注经 REST 落库后系统**自动触发抽取**（LLM 已配置时即时入队，串行执行几分钟内完成；未配置则如实告知信号暂不会生成）。agent 只做两件事：落库后可 `GET /insights/signals?customerId=…` 核对（抽取完成前为空属正常，不要谎报）；对资料里明确、抽取可能漏掉的关键事实，用 `POST /api/v1/insights/signals` 人工补录（type/topic/content/sourceAt）。
+6. **signals：不要手工造**。记录、资料、来历/备注经 REST 落库后系统**自动触发抽取**（LLM 已配置时即时入队，串行执行几分钟内完成；未配置则如实告知信号暂不会生成）。agent 只做两件事：落库后可 `GET /insights/signals?customerId=…` 核对（抽取完成前为空属正常，不要谎报）；对资料里明确、抽取可能漏掉的关键事实，用 `POST /api/v1/insights/signals` 人工补录（type/topic/content/sourceAt）。**实习生没有 insights 权限：这两件事都跳过**，如实说明信号由系统自动抽取。
 7. **收尾汇报（总体入库报告）**：全部写完后一次性输出，分四块——
    - **入库情况**：新建/更新了哪些客户（带 id 和名字）、交付单（新建/挂了哪张）、资料条数与类型、跟进记录条数；
    - **标签情况**：每份资料的标签及来源（用户给的 ∪ 你判断的）、新建了哪些标签词、素材 `aiStatus`（pending/skipped）；
    - **信号预告**：哪些信号即将自动抽取出现（LLM 已配置时几分钟内）；
    - **存疑项**：落位存疑的客户（其余候选还有谁）、时间按推测补的事件、没有十足把握的字段——**照写不拦**，此处列出现状与改法建议。
+   - **待运营处理**（实习生令牌必有的一块）：没挂上的交付单 / 场次、建不了的客户标签词、要删的资料、归属与来源渠道。
    结尾固定一句：「以上如有不对，告诉我改哪条，我来改（PATCH / 重挂 / 补记录）。」
 
 ### 硬规则
@@ -244,7 +281,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" download <资料id> [输出路径]   # �
 | phone | TEXT |  |
 | wechat | TEXT |  |
 | job_title | TEXT NOT NULL | 岗位，枚举见下，默认 `other` |
-| system_role | TEXT | 登录权限 `admin`/`operator`/`assistant`，NULL = 无登录 |
+| system_role | TEXT | 登录权限 `admin`/`operator`/`assistant`/`intern`（实习生，K69），NULL = 无登录 |
 | employment_status | TEXT NOT NULL | `employed`/`handing_over`/`left`，默认 `employed` |
 | account_status | TEXT NOT NULL | 闸门 `enabled`/`disabled`，默认 `disabled` |
 | duties | TEXT | 职责 / 备注 |
@@ -610,6 +647,12 @@ kind 枚举（CHECK 限定）：`follow_up` 跟进 / `status_change` 状态变�
 - 同守则 4/5：软删只更新 `deleted_at`，不硬删；补 `created_at`/`created_by`、`updated_at`/`updated_by`。
 - `kind` 为 `follow_up` / `lead`（跟进/线索）时，**同步刷新该客户的 `customers.last_followed_at`**，取「当前值与本次 `happened_at` 的较大者」——与「最近跟进」展示保持一致。
 
+**实习生令牌**没有 SQL 权限，写记录一律走 REST（服务端自动补审计列、刷新 `last_followed_at`，不用手动对齐）：
+
+```bash
+python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers/11/records --json '{"kind":"lead","happenedAt":1760000000000,"content":"咨询产品：商业下午茶，问了排期和价格"}'
+```
+
 ### 客户信号与洞察词表（K62）
 
 LLM 从客户自由文本（来历/备注/维护记录）抽取的类型化事实，**无人工确认、生效即用**。状态是推导值：`rejected_by` 非空 = 已否决；`superseded_by` 非空 = 已被取代；有效 = 未软删 ∧ 未否决 ∧ 未取代 ∧ (`expires_at` 为空 或 > now)。**查询/否决优先走「客户洞察」一节的端点**；本表直读只用于核对数据，不要手工 INSERT 造信号（抽取任务 `insights-signal-extract` 自动维护，维护记录落库即自动入队重抽）。
@@ -693,6 +736,8 @@ INSERT OR IGNORE INTO customer_tags (customer_id, tag_id, created_at, created_by
 
 **删标签**：join 表唯一允许的硬删——`DELETE FROM customer_tags WHERE customer_id=? AND tag_id=?`（先按名字解析出 `tag_id`，删前向用户复述）。
 
+**实习生令牌**：没有 SQL 权限，只能挂**已有**的词——`GET /api/v1/customers/<id>` 拿 `updatedAt` 与现有 `tags`，再 `PATCH /api/v1/customers/<id> --json '{"tagIds":[<原有…>,<新增…>],"updatedAt":…}'`（`tagIds` 是整表替换，记得带上原有 id）；词表里没有的词建不了，写进报告。
+
 **AI 打标（K46，日常主力，走端点）**：用户说「给客户打标签 / 给我名下的客户打标 / 重新打标这批」时——
 
 ```bash
@@ -704,7 +749,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers/11/tags/generate
 
 - params 组合：`q`（昵称/电话模糊）、`ownerId`（某归属人）、`customerType`、`channelId`（来源渠道）、`tagId`（已带某标签）——如「给我名下的打标」用 `{"ownerId":<me>}`。**批量建任务前先复述范围与客户数，用户确认再建**（写操作 + LLM 成本，范围错了白跑）。
 - 行为：产出 身份/阶段/兴趣 三类标签与已有手工标签**并集合并**（不覆盖），行业非空则覆盖写回；进度用 `GET /api/v1/background-jobs` 查，失败客户在任务详情 failures 里。
-- 权限：customers.update（admin/operator；assistant 建任务/单条都 403）。
+- 权限：customers.update（admin/operator/assistant/实习生单条都可；批量任务另需 jobs 权限，assistant 可建、**实习生 403**）。
 - 边界：没有「只打未打标」的过滤——重复跑会对范围内全部客户重打（幂等无害但费 LLM）；点名式小批量（两三个客户）直接逐个 `tags/generate`，别建任务。LLM 未配置 → 批量任务创建即 422、单条 502，如实告知。
 
 ### 系统表（别动）
@@ -742,7 +787,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers/11/tags/generate
 
 ## 枚举 code → 中文（完整表，对齐 `packages/shared/src/labels.ts`）
 
-- system_role：`admin` 管理员 / `operator` 团队运营 / `assistant` 兼职助手
+- system_role：`admin` 管理员 / `operator` 团队运营 / `assistant` 兼职助手 / `intern` 实习生（语料入库角色，无 SQL 权限，见「实习生令牌」）
 - job_title：`ip` IP / `partner` 合伙人 / `ops` 运营 / `assistant` 助理 / `content` 内容 / `other` 其他 / `part_time_helper` 兼职小助手 / `intern` 实习生
 - employment_status：`employed` 在职 / `handing_over` 交接中 / `left` 已离职
 - account_status：`enabled` 有效 / `disabled` 失效
@@ -765,10 +810,12 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers/11/tags/generate
 
 ## 通用 HTTP（备用，非主路径）
 
-REST 资源路由仍服务 web 管理端。SQL 端点做不到的事（如撤销令牌）可用通用形式：
+REST 资源路由仍服务 web 管理端。SQL 端点做不到的事（如撤销令牌）可用通用形式；**实习生令牌的主路径就是这一节**（见「实习生令牌」）：
 
 ```bash
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/auth/tokens
 python3 "$SKILL_DIR/scripts/gb-crm.py" DELETE /api/v1/auth/tokens/3
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers q=闪光 pageSize=50
+python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers/lookup q=闪光          # 实习生：点查（≥2 字、≤10 条、联系方式脱敏）
+python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers --json '{"nickname":"闪光姐","originStory":"下午茶经人介绍"}'
 ```

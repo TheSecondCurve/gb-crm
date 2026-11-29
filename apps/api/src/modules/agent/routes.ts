@@ -13,6 +13,7 @@
 // - 单语句：prepare 抛 SqliteError（多语句/语法错误）→ 422 SQL_ERROR，message 用 sqlite 原文。
 // - 读：stmt.raw() 逐行取，上限 1000 行，超出 truncated=true；rows 为数组省 token。
 // - 写：包事务 stmt.run()，返回 changes / lastInsertRowid；约束冲突等 SqliteError → 422。
+// - K69：实习生（system_role='intern'）读写一律 403，在 parse / prepare 之前按请求时角色判。
 // 写 SQL 绕过 PATCH 内核 / OCC / 审计列，SKILL.md 已要求写时手动维护 updated_at / updated_by。
 import Database from "better-sqlite3";
 import type { FastifyInstance } from "fastify";
@@ -95,6 +96,11 @@ export function agentRoutes(app: FastifyInstance, opts: AgentRoutesOptions): voi
   app.post("/api/v1/agent/sql", async (req) => {
     if (req.tokenScope === null) {
       throw forbidden("此接口仅限 Agent 令牌（Bearer PAT）调用");
+    }
+    // K69：实习生整体不走自由 SQL（读=全量导出口子，写=绕过 can()），改走 REST。
+    // 按请求时的角色判、放在 parse / prepare 之前：运营被降级后旧令牌立即失效，PRAGMA 也不会被执行。
+    if (req.user!.systemRole === "intern") {
+      throw forbidden("实习生账号不可使用 SQL 端点，请改用 REST 接口");
     }
     const { sql } = sqlBodySchema.parse(req.body ?? {});
     const looksLikeRead = READ_ONLY_SQL_RE.test(sql);

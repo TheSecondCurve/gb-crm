@@ -91,6 +91,14 @@ export function canAllowedPageKeys(role: SystemRole | null): PageKey[] {
 export type PageAccessConfig = Partial<Record<SystemRole, PageKey[]>>;
 
 /**
+ * 参与「角色页面权限」配置的角色（K69 起含 intern）：admin 固定全量、不在此列。
+ * 页面权限 tab、system 模块的读写与 shared 的 page-access schema 都以本常量为准
+ * （schema 侧显式列键，由 schemas.test 钉住两者一致）。
+ */
+export const PAGE_ACCESS_ROLES = ["operator", "assistant", "intern"] as const;
+export type PageAccessRole = (typeof PAGE_ACCESS_ROLES)[number];
+
+/**
  * 计算角色真正可见的菜单页：
  * - admin 固定全量（不参与配置，防锁死管理页）；
  * - 其余角色 = can() 允许集 ∩ 配置允许集（配置只能在 can() 内收缩，超发被忽略）；

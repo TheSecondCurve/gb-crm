@@ -14,6 +14,7 @@ import {
   type BulkTagGenerateResult,
   type BulkTagJobParams,
   type CustomerListQuery,
+  type CustomerLookupQuery,
   type CustomerPatch,
   type CustomerWrite,
   type TagFailure,
@@ -45,8 +46,10 @@ import { getAiConfig } from "../system/repo.js";
 import { findLiveTagIds, getLiveTagByName, insertTag, listEnabledLiveTags, maxTagSort } from "../tags/repo.js";
 import {
   assembleCustomer,
+  assembleCustomerLookups,
   assembleCustomers,
   type CustomerDto,
+  type CustomerLookupDto,
   type CustomerOverviewDto,
 } from "./assemble.js";
 import {
@@ -58,6 +61,7 @@ import {
   listAllCustomers,
   listCustomerTagRows,
   listCustomers,
+  lookupCustomers,
   occUpdateCustomer,
   replaceCustomerSocialAccounts,
   replaceCustomerSourceChannels,
@@ -161,6 +165,15 @@ export function getCustomerResult(db: Db, id: number): CustomerDto {
 /** 导出：与列表同一 WHERE（含筛选），不分页取全部 live 行并展开 */
 export function exportCustomers(db: Db, query: CustomerListQuery): CustomerDto[] {
   return assembleCustomers(db, listAllCustomers(db, query));
+}
+
+/** K69 点查：与列表同一模糊 WHERE，但只回脱敏投影——不经 assembleCustomers，不查任何关联 */
+export function lookupCustomersResult(
+  db: Db,
+  query: CustomerLookupQuery,
+): { data: CustomerLookupDto[]; total: number } {
+  const { rows, total } = lookupCustomers(db, query);
+  return { data: assembleCustomerLookups(rows), total };
 }
 
 export function createCustomer(db: Db, body: CustomerWrite, ctx: AuditContext): CustomerDto {

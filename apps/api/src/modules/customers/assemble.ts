@@ -60,6 +60,41 @@ export interface CustomerDto {
   updatedBy: UserRef | null;
 }
 
+/**
+ * K69 客户点查投影（GET /customers/lookup）：只回「把人选出来」够用的字段，联系方式一律脱敏。
+ * 完整字段走 GET /customers/:id（customers.read）——点查面窄、详情面按点且另有限速。
+ */
+export interface CustomerLookupDto {
+  id: number;
+  nickname: string;
+  customerType: string;
+  city: string | null;
+  /** 留尾 4 位；长度 ≤4 全遮；无值为 null */
+  phoneMasked: string | null;
+  /** 首尾各 2 位；长度 ≤4 全遮；无值为 null */
+  wechatMasked: string | null;
+}
+
+/** 联系方式脱敏（点查投影专用）：空白视为无值；≤4 位全遮，避免短号被整段认出 */
+export function maskContact(value: string | null, keep: "tail" | "ends"): string | null {
+  const s = value?.trim() ?? "";
+  if (s === "") return null;
+  if (s.length <= 4) return "*".repeat(s.length);
+  return keep === "tail" ? `****${s.slice(-4)}` : `${s.slice(0, 2)}***${s.slice(-2)}`;
+}
+
+/** 行 → 点查投影（纯映射，不查库） */
+export function assembleCustomerLookups(rows: readonly CustomerRow[]): CustomerLookupDto[] {
+  return rows.map((r) => ({
+    id: r.id,
+    nickname: r.nickname,
+    customerType: r.customerType,
+    city: r.city,
+    phoneMasked: maskContact(r.phone, "tail"),
+    wechatMasked: maskContact(r.wechat, "ends"),
+  }));
+}
+
 export function assembleCustomers(db: Db, rows: readonly CustomerRow[]): CustomerDto[] {
   const customerIds = rows.map((r) => r.id);
 

@@ -4,6 +4,7 @@
 import type { ListEnvelope } from "@gb-crm/shared";
 
 import { api, buildQuery } from "../api/client";
+import type { CustomerLookupDto } from "../api/types";
 import { epochMsToDate } from "./common";
 import type { RelationOption } from "../components/DataGrid/DataGrid";
 
@@ -50,6 +51,25 @@ export const customerOptionsLoader: RelationLoader = createRelationLoader(
   (item) => String(item.nickname ?? item.id),
   customerLabelCache,
 );
+/**
+ * K69 客户点查 loader：给没有 customers.list 的角色（实习生）选客户用。
+ * GET /customers/lookup 必须带关键字（服务端 ≥2 字）、每页 ≤10、只回脱敏字段——
+ * 调用方（EntityPicker）要配 minSearchLength=2；hint 带脱敏联系方式，用于区分重名。
+ */
+export const customerLookupOptionsLoader: RelationLoader = async (search) => {
+  const res = await api.get<ListEnvelope<CustomerLookupDto>>(
+    `/customers/lookup${buildQuery({ q: search.trim(), pageSize: 10 })}`,
+  );
+  return (res?.data ?? []).map((item) => {
+    const option: RelationOption = {
+      id: item.id,
+      label: item.nickname,
+      hint: [item.phoneMasked, item.wechatMasked].filter(Boolean).join(" / ") || null,
+    };
+    customerLabelCache.set(option.id, option.label);
+    return option;
+  });
+};
 export const productOptionsLoader: RelationLoader = createRelationLoader(
   "/products",
   (item) => String(item.name ?? item.id),

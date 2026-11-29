@@ -27,12 +27,14 @@ export interface CorpusRoutesOptions {
 }
 
 /** corpus scope 令牌直接放行；其余身份要求 materials 读权限（与 requireCan 同判定：
- *  未认证 401、can() 拒绝 403——组合 or 门无法复用其工厂签名，逻辑保持 1:1 镜像） */
+ *  未认证 401、can() 拒绝 403——组合 or 门无法复用其工厂签名，逻辑保持 1:1 镜像）。
+ *  K69：实习生一律 403，且**先于** corpus 令牌放行——语料流是整库文本的导出口子，
+ *  而 corpus 档令牌可经 POST /auth/tokens 自助签发（端点不限角色），放行顺序反了就会被绕过。 */
 const requireCorpusAccess: preHandlerHookHandler = async (req) => {
+  if (req.user === null) throw unauthorized();
+  if (req.user.systemRole === "intern") throw forbidden("实习生账号不可访问语料同步接口");
   if (req.tokenScope === "corpus") return;
-  const user = req.user;
-  if (user === null) throw unauthorized();
-  if (!can(user.systemRole, "materials", "read")) throw forbidden();
+  if (!can(req.user.systemRole, "materials", "read")) throw forbidden();
 };
 
 const idParamSchema = z.object({ id: z.coerce.number().int().positive() });

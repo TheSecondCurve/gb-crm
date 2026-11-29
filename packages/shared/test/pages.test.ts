@@ -26,6 +26,15 @@ describe("canAllowedPageKeys（安全层 can() 允许的菜单页）", () => {
     expect(assistant).toContain("channels");
     expect(assistant).toContain("materials"); // assistant 对 materials 有 list 权限
   });
+
+  it("intern（K69）只有资料专区 / 素材库 / 客户标签词表，首屏落在资料专区", () => {
+    const intern = canAllowedPageKeys("intern");
+    expect(intern).toEqual(["materials", "library", "business-settings"]);
+    expect(menuPagesSorted(intern)[0]?.path).toBe("/materials");
+    // 详情页跟随父页面：全文编辑随资料专区
+    expect(canAccessPageKey("intern", "material-edit", intern)).toBe(true);
+    expect(canAccessPageKey("intern", "customer-overview", intern)).toBe(false);
+  });
 });
 
 describe("computeEffectivePages（配置 ∩ can() 允许集）", () => {

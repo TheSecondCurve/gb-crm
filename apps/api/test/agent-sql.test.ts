@@ -401,3 +401,44 @@ describe("POST /api/v1/agent/sql · 鉴权与校验", () => {
     expect(res.json().data.rows).toEqual([[1]]);
   });
 });
+
+// K69：实习生不走自由 SQL——读路径是「任意 SELECT、1000 行/次」的全量导出口子，写路径绕过 can()。
+// 整体按角色拒绝，且先于 parse / prepare（降级即时生效，PRAGMA 也不会被执行）。
+describe("POST /api/v1/agent/sql · 实习生整体拒绝（K69）", () => {
+  it("intern + read 令牌：SELECT → 403，提示改走 REST", async () => {
+    await seedUser(tmp.db, { username: "intern", systemRole: "intern", nickname: "实习生" });
+    const token = await mintToken("intern", "read");
+    const res = await runSql("SELECT id, phone FROM customers", bearer(token));
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toMatchObject({ code: "FORBIDDEN" });
+    expect(res.json().error.message).toContain("REST");
+  });
+
+  it("intern + write 令牌：SELECT / INSERT / PRAGMA 全部 403，语句未执行", async () => {
+    await seedUser(tmp.db, { username: "intern", systemRole: "intern", nickname: "实习生" });
+    const token = await mintToken("intern", "write");
+    const before = tmp.sqlite.pragma("locking_mode", { simple: true });
+
+    for (const sql of [
+      "SELECT * FROM customers",
+      `INSERT INTO customers (nickname, created_at, updated_at) VALUES ('x', ${clock.t}, ${clock.t})`,
+      "PRAGMA locking_mode = EXCLUSIVE",
+    ]) {
+      const res = await runSql(sql, bearer(token));
+      expect(res.statusCode, sql).toBe(403);
+    }
+    expect(tmp.sqlite.prepare("SELECT COUNT(*) AS c FROM customers").get()).toEqual({ c: 0 });
+    expect(tmp.sqlite.pragma("locking_mode", { simple: true })).toBe(before);
+  });
+
+  it("降级即时生效：运营签发的 write 令牌，角色改为 intern 后同一令牌 403", async () => {
+    await seedUser(tmp.db);
+    await seedUser(tmp.db, { username: "ops", systemRole: "operator", nickname: "运营" });
+    const token = await mintToken("ops", "write");
+    expect((await runSql("SELECT 1 AS n", bearer(token))).statusCode).toBe(200);
+
+    tmp.sqlite.prepare("UPDATE users SET system_role = 'intern' WHERE username = 'ops'").run();
+    const res = await runSql("SELECT 1 AS n", bearer(token));
+    expect(res.statusCode).toBe(403);
+  });
+});

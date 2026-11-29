@@ -2,7 +2,7 @@
 
 闪光团队客户信息管理系统（品牌文案 **「女商 私域运营管理端」**）。内网单进程：Vite + React 管理端 + Fastify REST + SQLite。
 
-本文件是给编码代理的**工作契约**：工程结构、命令、硬性约定。功能细节与全部编号决策（K1–K60）查 `docs/design.md` 的 Key Decisions 表——那是唯一真相源，本文件不复述。需求原文 `docs/core.md`，视觉 `docs/style.md`，Agent 签发与 Skill 用法 `docs/dev.md`，远程备份（Cloudflare R2）指南 `docs/remote-backup.md`。
+本文件是给编码代理的**工作契约**：工程结构、命令、硬性约定。功能细节与全部编号决策（K1–K69）查 `docs/design.md` 的 Key Decisions 表——那是唯一真相源，本文件不复述。需求原文 `docs/core.md`，视觉 `docs/style.md`，Agent 签发与 Skill 用法 `docs/dev.md`，远程备份（Cloudflare R2）指南 `docs/remote-backup.md`。
 
 ## 工程结构
 
@@ -62,6 +62,7 @@ gb-crm/
 - 表格 `components/DataGrid/`（双击编辑 + 行内 PATCH 队列）；列表容器 `.data-grid-scroll` 竖滚 + 表头吸顶；`selectable` + 受控 `selectedIds` 行多选批量操作；分页含「跳转到第几页」；`/` 聚焦搜索，`Cmd/Ctrl+K` 客户快速搜索（`CommandPalette`）；侧栏分组可折叠（localStorage）
 - 图标统一 `@phosphor-icons/react`，**禁止字符 glyph 当控件图标**；小图标 `weight="bold"` + `aria-hidden`
 - 列定义 `src/columns/`；列表页 `src/pages/` + `useResourceList.ts`
+- 选人控件 `EntityPicker`：选项 loader 在 `columns/relation.ts`。资料表单的客户选择按 `can()` 取数——有 `customers.list` 走列表 loader，否则走点查 `customerLookupOptionsLoader` 且 `minSearchLength=2`；交付单选择只对有 `deliveries.list` 的角色显示。「新建客户 / 编辑客户」开嵌套 `RecordFormModal`——`Modal` 用模块级弹窗栈保证 Esc 只关最上层，新增嵌套弹窗不要另写 Esc 监听。
 - 开发 Vite `:5173`，`server.proxy."/api"` → `:3001`；生产 Fastify 托管 `apps/web/dist`，非 `/api/*` 且非静态文件的 GET → `index.html`
 
 ## 常用命令
@@ -96,7 +97,8 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 
 - **先写失败测试再写实现**，实现与测试同一 PR。
 - API：Vitest + 临时 sqlite + `inject()`。覆盖率门禁覆盖 `apps/api/src/{modules,plugins,lib,db}/**`（不含 `schema.ts`）合计 **≥ 80%**（statements/branches/functions/lines）。
-- 必须覆盖：无 `systemRole` 登录 401；reset flag 无密码拒启；有 live admin 时无 `ADMIN_PASSWORD` 仍可启动；`can()` 矩阵相关 403。
+- 必须覆盖：无 `systemRole` 登录 401；reset flag 无密码拒启；有 live admin 时无 `ADMIN_PASSWORD` 仍可启动；`can()` 矩阵相关 403；实习生（K69）对客户列表 / 导出 / SQL 端点 / 语料接口 403、点查无 `q` 422。
+- 迁移是手写 SQL 且在事务里跑（`foreign_keys=ON`）：**改 `users` 这类被多表外键引用的表的 CHECK，用列级替换**（暂存 → `DROP COLUMN` → 带新 CHECK 的 `ADD COLUMN` → 回填），不要用 0035 的「重建表」写法——`DROP TABLE` 会先隐式 DELETE，把子表的 `ON DELETE SET NULL` 列清空（K69 ⑥ 有实测）。
 - Web：Testing Library。DataGrid 必须覆盖 Tab 两格无 409、unmount flush、pageSize 切换。
 - Playwright 在 `e2e/`，**不进** `npm test`，CI `continue-on-error`，不挡合并。
 - `can()` 每一格有单测（`packages/shared/test/acl.test.ts`）。枚举 labels 必须与 Zod enum 双向对齐，禁止节选。
@@ -115,11 +117,12 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 
 ### 认证与权限
 
-- 服务端 session + 签名 httpOnly cookie（HMAC = `SESSION_SECRET`）。不做 JWT、不做飞书登录。密码 argon2id；登录要求 `system_role ∈ {admin, operator, assistant}`。
+- 服务端 session + 签名 httpOnly cookie（HMAC = `SESSION_SECRET`）。不做 JWT、不做飞书登录。密码 argon2id；登录要求 `system_role ∈ {admin, operator, assistant, intern}`。
 - Session idle 1 年滑动 + 10 年绝对上限（cookie Max-Age 与 idle 对齐，浏览器保留 ≥1 年）；最多每 30 分钟 touch 一次（或距上次 touch 超 1h 的回访）。禁用账户立即删 session **并撤销 PAT**。
-- **Agent PAT（K35）与 cookie 并行**：`Authorization: Bearer`，有 Bearer 不回落 cookie。数据访问走单一自由 SQL 端点 `POST /api/v1/agent/sql`（仅 Bearer，cookie 403）：better-sqlite3 `stmt.readonly` 判读写——只读语句任意 scope/角色放行（含渠道密钥列）；写语句必须 write scope + admin/operator；DDL（CREATE/ALTER/DROP）对任何令牌一律 403；单语句；读上限 1000 行截断。
+- **Agent PAT（K35）与 cookie 并行**：`Authorization: Bearer`，有 Bearer 不回落 cookie。数据访问走单一自由 SQL 端点 `POST /api/v1/agent/sql`（仅 Bearer，cookie 403）：better-sqlite3 `stmt.readonly` 判读写——只读语句任意 scope/角色放行（含渠道密钥列；**实习生除外，见下**）；写语句必须 write scope + admin/operator；DDL（CREATE/ALTER/DROP）对任何令牌一律 403；单语句；读上限 1000 行截断。
 - **PAT 治理**（`/tokens` 授权管理，admin）：`GET /api/v1/auth/tokens/admin`（分页 + `status=active|revoked|expired`/`scope`/`userId` 过滤）+ `DELETE /api/v1/auth/tokens/admin/:id`（吊销任意），ACL `auth.list`/`auth.revoke` 仅 admin；吊销置 `revoked_at`+`revoked_by`，行不删、历史可查。
 - **corpus 档 PAT（K68，外部大脑语料同步专用）**：`scope=corpus` 签发即**永不过期**（`expires_at NULL`，前缀 `gbcrm_co_`，治理靠吊销 + `last_used_at` 审计）；session-auth 白名单钉死其只能 GET/HEAD `/api/v1/corpus/**` 与撤销自己的 `DELETE /auth/tokens/:id`，其余一律 403。
+- **实习生角色（K69，第四档 `system_role=intern`）**：语料/素材入库角色——对客户「按点操作」而不是「按条件取集合」。① 客户只给 `lookup`（`GET /api/v1/customers/lookup`：`q` 必填且 ≥2 字、`pageSize` ≤10、只回脱敏投影 `{id,nickname,customerType,city,phoneMasked,wechatMasked}`，复用列表模糊 WHERE）/ `read` / `create` / `update`，**不给 `list`**（客户列表与全部 xlsx 导出随 403）、不给 `delete` / `updateOwners`；素材与维护记录可增改不可删；其余资源缺席。② 两处整体拒绝不走矩阵：`POST /agent/sql` 对 intern 读写一律 403（在 parse / prepare **之前**、按请求时角色判——运营被降级后旧令牌立即失效）；`/corpus/**` 对 intern 一律 403 且**先于 corpus 令牌放行**（corpus 档能经 `POST /auth/tokens` 自助签发）。③ 读接口限速 `plugins/read-throttle.ts`（只管 intern 的 GET/HEAD，按 userId 固定窗口，挂在 session-auth 之后）：客户点查 120/分·1000/时、客户详情 30/分·300/时、其它 300/分·3000/时，`/materials/:id/file` 缩略图不计；超限 429 + warn 日志。是绊线不是墙。④ `POST /customers` 与 PATCH 同规则：body 含 `ownerId` 键需 `updateOwners`（assistant / intern 403）。⑤ 实习生照常安装 skill、签发 **write** 令牌；写操作全落在受 `can()` 约束的 REST 上，不需要新令牌档。⑥ 可配置页面权限的角色取 shared 的 `PAGE_ACCESS_ROLES`，不要在 service / repo / RolesTab 里手写角色清单。
 - **Skill 下发改装（渠道 A，内网免 GitHub）**：一条命令 `curl -fsSL http://<host>/agent/skill/gb-crm/install.sh | sh`（Windows 用 `install.ps1`），装到项目级 `./.agents/skills`（否则 `~/.agents/skills`）+ codex/claude 全局技能目录，再引导 `login.sh`/`login.ps1` 授权（`~/.gb-crm/credentials.json`）；**更新 = 重跑同一条命令**（现取安装器覆盖 `SKILL.md`/`gb-crm.py`）。版本号单一真相源 = `skills/gb-crm/SKILL.md` front-matter `version`；技能源 = 仓库 `skills/gb-crm`（生产容器已 `COPY skills ./skills`）；`GB_CRM_FORCE_LOGIN=1` 强制重签、`GB_CRM_SKIP_LOGIN=1` 只装文件。Skill 不含密钥。
 - **扮演用户（K49）**：admin 可把当前 cookie session 切到任一可加载用户（测「我的运营」）。单层不可嵌套，`sessions.impersonated_by` 记录原身份；`/api/v1/auth/impersonate/{targets,:id,stop}` 仅 cookie（Bearer 403），start 需 `auth.impersonate`，stop 只要求会话处于扮演中；禁止扮演自己，目标须未软删/enabled/有角色；`/auth/me` 带 `impersonatedBy`；Web 用户菜单「切换身份」，扮演中显徽标 + 「退出扮演」。
 - 登录限流 10 次/分钟/IP；仅 `TRUST_PROXY=true` 时才信 `X-Forwarded-For`。
@@ -129,21 +132,23 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 
 角色能力摘要：
 
-| | admin | operator | assistant |
-| --- | --- | --- | --- |
-| users 写 / 设角色 / 设他人密码 | ✓ | list/read only | ✗ |
-| channels 全套含密钥字段 | ✓ | ✓ | 可改普通字段；密钥 GET 为 null，不可 PATCH |
-| products | ✓ | ✓ | list/read only |
-| customers.create / updateOwners（ownerId 键，K39 单值） | ✓ | ✓ | ✗（仍可 PATCH 其它标量） |
-| deals（K42） | ✓ | ✓ | list/read only |
-| deliveries（K44） | ✓ | ✓ | list/read only |
-| tags 词表（写=增删改词表） | ✓ | list/read only | list/read only |
-| materials（K54） | ✓ | ✓ | list/read only |
-| customerRecords（K55） | ✓ | ✓ | list/read only |
-| dealCommissions（K56，配置=update；payout 同） | ✓ | ✓ | list/read only |
-| copywriting（K60，含模板维护与生成/审计） | ✓ | ✓ | list/read only |
-| system 配置（K46） | ✓ | ✗ | ✗ |
-| jobs 后台任务（创建/查看/取消自己的） | ✓（+cancelAny 可取消他人） | ✓ | ✓ |
+| | admin | operator | assistant | intern（K69） |
+| --- | --- | --- | --- | --- |
+| users 写 / 设角色 / 设他人密码 | ✓ | list/read only | ✗ | ✗ |
+| channels 全套含密钥字段 | ✓ | ✓ | 可改普通字段；密钥 GET 为 null，不可 PATCH | ✗ |
+| products | ✓ | ✓ | list/read only | ✗ |
+| customers.create / updateOwners（ownerId 键，K39 单值） | ✓ | ✓ | create ✓（K69）/ updateOwners ✗（仍可 PATCH 其它标量） | create ✓ / updateOwners ✗ |
+| customers.list（列表 + xlsx 导出）/ delete | ✓ | ✓ | list ✓ / delete ✗ | **list ✗**（只有点查 `lookup`）/ delete ✗ |
+| deals（K42） | ✓ | ✓ | list/read only | ✗ |
+| deliveries（K44） | ✓ | ✓ | list/read only | ✗ |
+| tags 词表（写=增删改词表） | ✓ | list/read only | list/read only | list/read only |
+| materials（K54） | ✓ | ✓ | list/read only | list/read/create/update（**不可删**） |
+| customerRecords（K55） | ✓ | ✓ | list/read only | list/read/create/update（不可删） |
+| dealCommissions（K56，配置=update；payout 同） | ✓ | ✓ | list/read only | ✗ |
+| copywriting（K60，含模板维护与生成/审计） | ✓ | ✓ | list/read only | ✗ |
+| system 配置（K46） | ✓ | ✗ | ✗ | ✗ |
+| jobs 后台任务（创建/查看/取消自己的） | ✓（+cancelAny 可取消他人） | ✓ | ✓ | ✗ |
+| Agent SQL 端点 / 语料同步接口 | ✓ | ✓ | 可用（SQL 读全量、写需 write） | **一律 403** |
 
 渠道密钥字段：`accountId` / `registerPhone` / `registrant` / `realNamePerson` / `loginDevice`。
 

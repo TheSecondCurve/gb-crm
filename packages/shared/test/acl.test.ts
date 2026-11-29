@@ -24,7 +24,7 @@ const EXPECTED: Record<SystemRole, Partial<Record<Resource, readonly Action[]>>>
       "updateChannelSecrets",
     ],
     products: ["list", "read", "create", "update", "delete"],
-    customers: ["list", "read", "create", "update", "delete", "updateOwners"],
+    customers: ["list", "lookup", "read", "create", "update", "delete", "updateOwners"],
     deals: ["list", "read", "create", "update", "delete"],
     deliveries: ["list", "read", "create", "update", "delete"],
     tags: ["list", "read", "create", "update", "delete"],
@@ -50,7 +50,7 @@ const EXPECTED: Record<SystemRole, Partial<Record<Resource, readonly Action[]>>>
       "updateChannelSecrets",
     ],
     products: ["list", "read", "create", "update", "delete"],
-    customers: ["list", "read", "create", "update", "delete", "updateOwners"],
+    customers: ["list", "lookup", "read", "create", "update", "delete", "updateOwners"],
     deals: ["list", "read", "create", "update", "delete"],
     deliveries: ["list", "read", "create", "update", "delete"],
     tags: ["list", "read"],
@@ -63,7 +63,8 @@ const EXPECTED: Record<SystemRole, Partial<Record<Resource, readonly Action[]>>>
     auth: ["setPassword"],
   },
   assistant: {
-    customers: ["list", "read", "update"],
+    // K69：create 放开（K31 的 create 半条作废）；updateOwners 仍锁
+    customers: ["list", "lookup", "read", "create", "update"],
     channels: ["list", "read", "update"],
     products: ["list", "read"],
     deals: ["list", "read"],
@@ -74,6 +75,14 @@ const EXPECTED: Record<SystemRole, Partial<Record<Resource, readonly Action[]>>>
     dealCommissions: ["list", "read"],
     copywriting: ["list", "read"],
     jobs: ["list", "read", "create", "cancel"],
+    auth: ["setPassword"],
+  },
+  // K69 实习生：语料/素材入库角色——能点查、新建、补全客户，不能批量取客户（无 list）
+  intern: {
+    customers: ["lookup", "read", "create", "update"],
+    customerRecords: ["list", "read", "create", "update"],
+    tags: ["list", "read"],
+    materials: ["list", "read", "create", "update"],
     auth: ["setPassword"],
   },
 };
@@ -111,16 +120,18 @@ describe("§6 必测场景", () => {
     expect(can("assistant", "products", "update")).toBe(false);
   });
 
-  it("assistant POST customer → deny（K31）", () => {
-    expect(can("assistant", "customers", "create")).toBe(false);
+  it("assistant / intern POST customer → allow（K69：K31 的 create 半条作废）", () => {
+    expect(can("assistant", "customers", "create")).toBe(true);
+    expect(can("intern", "customers", "create")).toBe(true);
   });
 
   it("assistant PATCH customer 普通字段 → allow", () => {
     expect(can("assistant", "customers", "update")).toBe(true);
   });
 
-  it("assistant PATCH customer ownerIds → deny（K31）", () => {
+  it("assistant / intern PATCH customer ownerId → deny（K31 的 updateOwners 仍锁）", () => {
     expect(can("assistant", "customers", "updateOwners")).toBe(false);
+    expect(can("intern", "customers", "updateOwners")).toBe(false);
   });
 
   it("assistant GET channel secrets → deny（K27）", () => {
@@ -133,7 +144,7 @@ describe("§6 必测场景", () => {
     expect(can(null, "auth", "setPassword")).toBe(false);
   });
 
-  it("auth 改自己密码三角色都可以", () => {
+  it("auth 改自己密码四角色都可以", () => {
     for (const role of systemRoleSchema.options) {
       expect(can(role, "auth", "setPassword")).toBe(true);
     }
@@ -257,9 +268,71 @@ describe("§6 必测场景", () => {
   it("授权管理（PAT 令牌）：admin 可列全部/吊销任意，其余角色 deny（K35 治理）", () => {
     expect(can("admin", "auth", "list")).toBe(true);
     expect(can("admin", "auth", "revoke")).toBe(true);
-    for (const role of ["operator", "assistant", null] as const) {
+    for (const role of ["operator", "assistant", "intern", null] as const) {
       expect(can(role, "auth", "list")).toBe(false);
       expect(can(role, "auth", "revoke")).toBe(false);
+    }
+  });
+});
+
+// K69 实习生：对客户「按点操作」，不是「按条件取集合」
+describe("intern 实习生（K69）", () => {
+  it("customers 无 list（列表与导出随之 403），有 lookup 点查", () => {
+    expect(can("intern", "customers", "list")).toBe(false);
+    expect(can("intern", "customers", "lookup")).toBe(true);
+    expect(can("intern", "customers", "read")).toBe(true);
+    expect(can("intern", "customers", "create")).toBe(true);
+    expect(can("intern", "customers", "update")).toBe(true);
+    expect(can("intern", "customers", "delete")).toBe(false);
+    expect(can("intern", "customers", "updateOwners")).toBe(false);
+  });
+
+  it("lookup 是 list 的子能力：有 list 的角色都有 lookup", () => {
+    for (const role of ["admin", "operator", "assistant"] as const) {
+      expect(can(role, "customers", "lookup")).toBe(true);
+    }
+  });
+
+  it("materials 可读可写不可删（资料专区 / 素材库 / 文件夹）", () => {
+    for (const action of ["list", "read", "create", "update"] as const) {
+      expect(can("intern", "materials", action)).toBe(true);
+    }
+    expect(can("intern", "materials", "delete")).toBe(false);
+  });
+
+  it("customerRecords 可按客户取时间线、可新增修改，不可删", () => {
+    for (const action of ["list", "read", "create", "update"] as const) {
+      expect(can("intern", "customerRecords", action)).toBe(true);
+    }
+    expect(can("intern", "customerRecords", "delete")).toBe(false);
+  });
+
+  it("tags 词表只读", () => {
+    expect(can("intern", "tags", "list")).toBe(true);
+    expect(can("intern", "tags", "read")).toBe(true);
+    for (const action of ["create", "update", "delete"] as const) {
+      expect(can("intern", "tags", action)).toBe(false);
+    }
+  });
+
+  it("其余资源全 deny（交付 / 成交 / 渠道 / 产品 / 成员 / 洞察 / 文案 / 分成 / 任务 / 系统）", () => {
+    const denied: Resource[] = [
+      "users",
+      "channels",
+      "products",
+      "deals",
+      "deliveries",
+      "dealCommissions",
+      "copywriting",
+      "insights",
+      "system",
+      "jobs",
+      "jobSchedules",
+    ];
+    for (const resource of denied) {
+      for (const action of actionSchema.options) {
+        expect(can("intern", resource, action), `can(intern, ${resource}, ${action})`).toBe(false);
+      }
     }
   });
 });
