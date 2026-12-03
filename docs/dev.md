@@ -98,6 +98,8 @@ python3 skills/gb-crm/scripts/gb-crm.py sql "SELECT id, nickname FROM customers 
 
 凭证查找顺序：环境变量 `GB_CRM_TOKEN` + `GB_CRM_BASE_URL`，否则 `~/.gb-crm/credentials.json`。没有文件时脚本退出码 2，并提示跑上面的 `login.sh`。
 
+脚本是零依赖的 HTTP 客户端，PATH 里直接写中文查询串（`GET "/api/v1/customers?q=教育"`）与 `key=value` 写法等价。改动脚本后跑自测（标准库 unittest，CI 也跑）：`python3 skills/gb-crm/scripts/test_gb_crm.py`。
+
 ### Skill 远程安装 / 更新（渠道 A，内网 · 免 GitHub）
 
 团队只连内网、访问不了 GitHub 时，由 CRM 服务器直接下发 skill。端点都在 `/agent/*`（不走登录鉴权，信任面同 `/agent/login.sh`）：

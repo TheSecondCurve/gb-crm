@@ -21,3 +21,4 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: python3 skills/gb-crm/scripts/test_gb_crm.py
