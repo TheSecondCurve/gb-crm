@@ -24,6 +24,7 @@ import { DeliveryGanttPage } from "./pages/DeliveryGanttPage";
 import { DeliveryMatrixPage } from "./pages/DeliveryMatrixPage";
 import { DeliveryCirclePage } from "./pages/DeliveryCirclePage";
 import { DeliveryTypesPage } from "./pages/DeliveryTypesPage";
+import { EntitlementsPage } from "./pages/EntitlementsPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { MaterialsPage } from "./pages/MaterialsPage";
 import { MaterialEditPage } from "./pages/MaterialEditPage";
@@ -287,6 +288,14 @@ export default function App() {
           element={
             <PageGuard pageKey="insights-topics">
               <InsightsTopicsPage />
+            </PageGuard>
+          }
+        />
+        <Route
+          path="/entitlements"
+          element={
+            <PageGuard pageKey="entitlements">
+              <EntitlementsPage />
             </PageGuard>
           }
         />

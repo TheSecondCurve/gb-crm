@@ -936,6 +936,62 @@ textarea { resize: vertical; }
   outline-offset: -2px;
 }
 
+/* ---- K70 内部身份快捷筛选条 ---- */
+.identity-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+}
+.identity-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.identity-group-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.identity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.identity-pill:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.identity-pill.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.identity-pill-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+.identity-selects {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* ---- 编辑化动效：克制的全局降级（入场/弹层外一律 140ms 颜色反馈） ---- */
 
 @media (prefers-reduced-motion: reduce) {

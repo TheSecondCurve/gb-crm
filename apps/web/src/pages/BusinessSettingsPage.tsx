@@ -5,9 +5,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { can, tagScopeLabels } from "@gb-crm/shared";
 
 import { api, ApiError } from "../api/client";
+import { fetchAllTags } from "../api/tags";
 import type { TagDto } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
 import { badge, optionsOf, type BadgeTone } from "../columns/common";
+import { BusinessIdentitiesSection } from "../components/BusinessIdentitiesSection";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
@@ -40,16 +42,14 @@ export function BusinessSettingsPage() {
 
   const { data: tags = [] } = useQuery({
     queryKey: ["tags", "manage"],
-    queryFn: async () =>
-      (await api.get<{ data: TagDto[] }>("/tags?pageSize=100"))?.data ?? [],
+    queryFn: () => fetchAllTags("customer"),
     enabled: canRead,
   });
 
   // K58：资料域词表
   const { data: materialTags = [] } = useQuery({
     queryKey: ["tags", "material"],
-    queryFn: async () =>
-      (await api.get<{ data: TagDto[] }>("/tags?domain=material&pageSize=100"))?.data ?? [],
+    queryFn: () => fetchAllTags("material"),
     enabled: canRead,
   });
 
@@ -120,6 +120,7 @@ export function BusinessSettingsPage() {
       </div>
 
       <div className="settings-section">
+          <BusinessIdentitiesSection />
           <div className="card">
             <div className="card-head">
               <h2>客户标签词表</h2>

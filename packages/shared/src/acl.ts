@@ -11,7 +11,9 @@ export const resourceSchema = z.enum([
   "customers",
   "deals",
   "deliveries",
+  "entitlements",
   "tags",
+  "identities",
   "materials",
   "customerRecords",
   "dealCommissions",
@@ -35,6 +37,7 @@ export const actionSchema = z.enum([
   "updateRole",
   "setPassword",
   "updateOwners",
+  "updateIdentities",
   "readChannelSecrets",
   "updateChannelSecrets",
   "impersonate",
@@ -66,12 +69,17 @@ const ALL_CUSTOMER_ACTIONS: readonly Action[] = [
   "update",
   "delete",
   "updateOwners",
+  "updateIdentities",
 ];
 const ALL_DEAL_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
 // K44：交付相关（类型/交付单/交付项/任务）统一归 deliveries 一个 resource
 const ALL_DELIVERY_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
+// K71：客户权益台账（录入/核销/撤销/作废/删除/存量转化/操作记录）——admin/operator 全量，assistant 只读，intern 缺席
+const ALL_ENTITLEMENT_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
 // K45：标签词表——admin 可维护，operator/assistant 只读（读词表用于筛选与总览页）
 const ALL_TAG_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
+// K70：客户内部身份定义与自动规则——admin 可维护，其余角色只读（客户级人工赋予走 customers.updateIdentities）
+const ALL_IDENTITY_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
 // K54：交付资料——admin/operator 全量，assistant 只读（同 deliveries）
 const ALL_MATERIAL_ACTIONS: readonly Action[] = ["list", "read", "create", "update", "delete"];
 // K55：客户维护记录（时序时间线）——admin/operator 全量，assistant 只读（同 deals/deliveries/materials）
@@ -102,7 +110,9 @@ const MATRIX: Record<SystemRole, Readonly<Partial<Record<Resource, readonly Acti
     customers: ALL_CUSTOMER_ACTIONS,
     deals: ALL_DEAL_ACTIONS,
     deliveries: ALL_DELIVERY_ACTIONS,
+    entitlements: ALL_ENTITLEMENT_ACTIONS,
     tags: ALL_TAG_ACTIONS,
+    identities: ALL_IDENTITY_ACTIONS,
     materials: ALL_MATERIAL_ACTIONS,
     customerRecords: ALL_CUSTOMER_RECORD_ACTIONS,
     dealCommissions: ALL_DEAL_COMMISSION_ACTIONS,
@@ -123,7 +133,9 @@ const MATRIX: Record<SystemRole, Readonly<Partial<Record<Resource, readonly Acti
     customers: ALL_CUSTOMER_ACTIONS,
     deals: ALL_DEAL_ACTIONS,
     deliveries: ALL_DELIVERY_ACTIONS,
+    entitlements: ALL_ENTITLEMENT_ACTIONS,
     tags: ["list", "read"],
+    identities: ["list", "read"],
     materials: ALL_MATERIAL_ACTIONS,
     customerRecords: ALL_CUSTOMER_RECORD_ACTIONS,
     dealCommissions: ALL_DEAL_COMMISSION_ACTIONS,
@@ -141,7 +153,9 @@ const MATRIX: Record<SystemRole, Readonly<Partial<Record<Resource, readonly Acti
     products: ["list", "read"],
     deals: ["list", "read"],
     deliveries: ["list", "read"],
+    entitlements: ["list", "read"],
     tags: ["list", "read"],
+    identities: ["list", "read"],
     materials: ["list", "read"],
     customerRecords: ["list", "read"],
     dealCommissions: ["list", "read"],
@@ -157,6 +171,7 @@ const MATRIX: Record<SystemRole, Readonly<Partial<Record<Resource, readonly Acti
     customers: ["lookup", "read", "create", "update"],
     customerRecords: ["list", "read", "create", "update"],
     tags: ["list", "read"],
+    identities: ["list", "read"],
     materials: ["list", "read", "create", "update"],
     auth: ["setPassword"],
   },

@@ -60,7 +60,7 @@ export function customersRoutes(app: FastifyInstance, opts: CustomersRoutesOptio
 
   app.get("/api/v1/customers", { preHandler: requireCan("customers", "list") }, async (req) => {
     const query = customerListQuerySchema.parse(req.query ?? {});
-    const { data, total } = listCustomersResult(db, query);
+    const { data, total } = listCustomersResult(db, query, now());
     return { data, meta: listMeta(query.page, query.pageSize, total) };
   });
 
@@ -70,7 +70,7 @@ export function customersRoutes(app: FastifyInstance, opts: CustomersRoutesOptio
     { preHandler: requireCan("customers", "list") },
     async (req, reply) => {
       const query = customerListQuerySchema.parse(req.query ?? {});
-      const buf = await buildCustomersXlsx(exportCustomers(db, query));
+      const buf = await buildCustomersXlsx(exportCustomers(db, query, now()));
       const d = new Date(now());
       const pad = (n: number) => String(n).padStart(2, "0");
       const filename = `客户信息-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.xlsx`;
@@ -110,7 +110,7 @@ export function customersRoutes(app: FastifyInstance, opts: CustomersRoutesOptio
 
   app.get("/api/v1/customers/:id", { preHandler: requireCan("customers", "read") }, async (req) => {
     const { id } = idParamSchema.parse(req.params);
-    return { data: getCustomerResult(db, id) };
+    return { data: getCustomerResult(db, id, now()) };
   });
 
   // K47 客户总览（基本信息 + 统计 + 消费记录 + 当前有效圈子）

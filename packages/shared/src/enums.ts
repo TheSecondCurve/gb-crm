@@ -202,3 +202,46 @@ export type SignalSourceType = z.infer<typeof signalSourceTypeSchema>;
 /** 信号词表 related 边来源（K62：LLM 建新词自带 nearest / admin 手工关联） */
 export const signalTopicRelationSourceSchema = z.enum(["llm", "admin"]);
 export type SignalTopicRelationSource = z.infer<typeof signalTopicRelationSourceSchema>;
+
+/** 内部身份绑定规则目标类型（K70：产品成交 / 交付类型） */
+export const identityRuleTargetTypeSchema = z.enum(["product", "delivery_type"]);
+export type IdentityRuleTargetType = z.infer<typeof identityRuleTargetTypeSchema>;
+
+/** 内部身份有效期模式（K70：固定年度区间 / 跟随交付单 / 按月滚动顺延 / 长期有效） */
+export const identityValidityModeSchema = z.enum(["fixed", "delivery", "rolling", "permanent"]);
+export type IdentityValidityMode = z.infer<typeof identityValidityModeSchema>;
+
+/** 客户内部身份来源（K70：规则自动同步 / 人工授予） */
+export const identitySourceSchema = z.enum(["auto", "manual"]);
+export type IdentitySource = z.infer<typeof identitySourceSchema>;
+
+/** 客户内部身份状态（K70：在期 / 历史） */
+export const identityStatusSchema = z.enum(["active", "expired"]);
+export type IdentityStatus = z.infer<typeof identityStatusSchema>;
+
+/** 客户内部身份筛选状态（K70：在期 / 历史 / 全部） */
+export const identityStatusFilterSchema = z.enum(["active", "expired", "all"]);
+export type IdentityStatusFilter = z.infer<typeof identityStatusFilterSchema>;
+
+/** 客户权益实时状态（K71：可用待核销 / 已用完 / 已过期 / 已作废） */
+export const entitlementStatusSchema = z.enum(["active", "exhausted", "expired", "voided"]);
+export type EntitlementStatus = z.infer<typeof entitlementStatusSchema>;
+
+/** 客户权益列表筛选状态（K71） */
+export const entitlementStatusFilterSchema = z.enum(["active", "exhausted", "expired", "voided", "all"]);
+export type EntitlementStatusFilter = z.infer<typeof entitlementStatusFilterSchema>;
+
+/** 客户权益来源（K71：成交生成 / 手工录入·存量补录） */
+export const entitlementSourceSchema = z.enum(["deal", "manual"]);
+export type EntitlementSource = z.infer<typeof entitlementSourceSchema>;
+
+/** 客户权益操作记录类型（K71 append-only 留痕） */
+export const entitlementEventTypeSchema = z.enum([
+  "create",
+  "update",
+  "redeem",
+  "revoke",
+  "void",
+  "delete",
+]);
+export type EntitlementEventType = z.infer<typeof entitlementEventTypeSchema>;

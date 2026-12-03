@@ -11,6 +11,7 @@ import type { Db } from "../../db/client.js";
 import { createAudit, updateAudit, type AuditContext } from "../../lib/audit.js";
 import { applyScalarPatch } from "../../lib/patch-kernel.js";
 import { notFound, unprocessable } from "../../plugins/error-handler.js";
+import { recomputeCustomerIdentities } from "../identities/sync.js";
 import { assembleDeal, assembleDeals, type DealDto } from "./assemble.js";
 import {
   findLiveCustomerIds,
@@ -72,6 +73,8 @@ export function createDeal(db: Db, body: DealWrite, ctx: AuditContext): DealDto 
     // customerId 必填且非 null（Zod positive）；productId/ownerId 可空
     assertLiveRefs(tx, body);
     const id = insertDeal(tx, { ...body, ...createAudit(ctx) });
+    // K70：事务内同步重算客户自动内部身份（paid/gift 触发）
+    recomputeCustomerIdentities(tx, [body.customerId], ctx);
     return assembleDeal(tx, getDealByIdAny(tx, id)!);
   });
 }
@@ -95,6 +98,7 @@ export function patchDeal(db: Db, id: number, patch: DealPatch, ctx: AuditContex
   return inTx(db, (tx) => {
     // 先校验（422 先于任何写入；事务回滚兜底）
     assertLiveRefs(tx, patch);
+    const prev = getDealByIdAny(tx, id);
 
     applyScalarPatch(patch, ctx, {
       scalarKeys: PATCHABLE_KEYS,
@@ -105,14 +109,22 @@ export function patchDeal(db: Db, id: number, patch: DealPatch, ctx: AuditContex
       notFoundMessage: "成交记录不存在",
     });
 
-    return assembleDeal(tx, getDealByIdAny(tx, id)!);
+    const next = getDealByIdAny(tx, id)!;
+    const affected = new Set<number>([next.customerId]);
+    if (prev) affected.add(prev.customerId);
+    recomputeCustomerIdentities(tx, [...affected], ctx);
+    return assembleDeal(tx, next);
   });
 }
 
 export function deleteDeal(db: Db, id: number, ctx: AuditContext): void {
-  const changes = softDeleteDeal(db, id, {
-    deletedAt: ctx.now,
-    ...updateAudit(ctx),
+  inTx(db, (tx) => {
+    const prev = getDealByIdAny(tx, id);
+    const changes = softDeleteDeal(tx, id, {
+      deletedAt: ctx.now,
+      ...updateAudit(ctx),
+    });
+    if (changes === 0) throw notFound("成交记录不存在");
+    if (prev) recomputeCustomerIdentities(tx, [prev.customerId], ctx);
   });
-  if (changes === 0) throw notFound("成交记录不存在");
 }

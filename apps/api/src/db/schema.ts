@@ -939,3 +939,188 @@ export const customerSignals = sqliteTable(
     index("customer_signals_expires_idx").on(t.expiresAt),
   ],
 );
+
+// K70 客户内部身份（会籍）三表（与画像 tags 彻底隔离；另有只读视图 v_customer_identities 在 0037 SQL）
+export const identityTypes = sqliteTable(
+  "identity_types",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    groupCode: text("group_code").notNull(),
+    groupName: text("group_name").notNull(),
+    tier: integer("tier").notNull().default(0),
+    enabled: integer("enabled").notNull().default(1),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+    deletedAt: integer("deleted_at"),
+  },
+  (t) => [
+    check("identity_types_enabled_check", sql`"enabled" IN (0, 1)`),
+    uniqueIndex("identity_types_code_live_uq")
+      .on(t.code)
+      .where(sql`"deleted_at" IS NULL`),
+    uniqueIndex("identity_types_name_live_uq")
+      .on(t.name)
+      .where(sql`"deleted_at" IS NULL`),
+    index("identity_types_group_idx").on(t.groupCode),
+  ],
+);
+
+export const identityRules = sqliteTable(
+  "identity_rules",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    identityTypeId: integer("identity_type_id")
+      .notNull()
+      .references(() => identityTypes.id, { onDelete: "cascade" }),
+    targetType: text("target_type").notNull(),
+    targetId: integer("target_id").notNull(),
+    includeGift: integer("include_gift").notNull().default(1),
+    validityMode: text("validity_mode").notNull().default("fixed"),
+    startsAt: integer("starts_at"),
+    endsAt: integer("ends_at"),
+    durationMonths: integer("duration_months"),
+    enabled: integer("enabled").notNull().default(1),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    check("identity_rules_target_type_check", sql`"target_type" IN ('product', 'delivery_type')`),
+    check("identity_rules_include_gift_check", sql`"include_gift" IN (0, 1)`),
+    check(
+      "identity_rules_validity_mode_check",
+      sql`"validity_mode" IN ('fixed', 'delivery', 'rolling', 'permanent')`,
+    ),
+    check("identity_rules_enabled_check", sql`"enabled" IN (0, 1)`),
+    unique("identity_rules_type_target_uq").on(t.identityTypeId, t.targetType, t.targetId),
+    index("identity_rules_target_idx").on(t.targetType, t.targetId),
+    index("identity_rules_type_idx").on(t.identityTypeId),
+  ],
+);
+
+export const customerIdentities = sqliteTable(
+  "customer_identities",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "cascade" }),
+    identityTypeId: integer("identity_type_id")
+      .notNull()
+      .references(() => identityTypes.id, { onDelete: "cascade" }),
+    startsAt: integer("starts_at"),
+    endsAt: integer("ends_at"),
+    source: text("source").notNull().default("manual"),
+    manualStatus: text("manual_status"),
+    evidenceJson: text("evidence_json"),
+    note: text("note"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    check("customer_identities_source_check", sql`"source" IN ('auto', 'manual')`),
+    check("customer_identities_manual_status_check", sql`"manual_status" IN ('active', 'expired')`),
+    unique("customer_identities_customer_type_uq").on(t.customerId, t.identityTypeId),
+    index("customer_identities_type_ends_idx").on(t.identityTypeId, t.endsAt, t.customerId),
+    index("customer_identities_customer_idx").on(t.customerId, t.endsAt),
+  ],
+);
+
+// K71 客户权益台账三表（另有只读视图 v_customer_entitlements 在 0038 SQL）
+export const customerEntitlements = sqliteTable(
+  "customer_entitlements",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    totalCount: integer("total_count").notNull().default(1),
+    usedCount: integer("used_count").notNull().default(0),
+    source: text("source").notNull().default("manual"),
+    dealId: integer("deal_id").references(() => deals.id, { onDelete: "set null" }),
+    productId: integer("product_id").references(() => products.id, { onDelete: "set null" }),
+    deliveryTypeId: integer("delivery_type_id").references(() => deliveryTypes.id, {
+      onDelete: "set null",
+    }),
+    expiresAt: integer("expires_at"),
+    voidedAt: integer("voided_at"),
+    voidReason: text("void_reason"),
+    deliveryDateSynced: integer("delivery_date_synced").notNull().default(0),
+    deliveryDateSyncedValue: integer("delivery_date_synced_value"),
+    note: text("note"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+    deletedAt: integer("deleted_at"),
+  },
+  (t) => [
+    check("customer_entitlements_total_check", sql`"total_count" > 0`),
+    check("customer_entitlements_used_check", sql`"used_count" >= 0 AND "used_count" <= "total_count"`),
+    check("customer_entitlements_source_check", sql`"source" IN ('deal', 'manual')`),
+    check("customer_entitlements_synced_check", sql`"delivery_date_synced" IN (0, 1)`),
+    index("customer_entitlements_customer_idx").on(t.customerId, t.deletedAt),
+    index("customer_entitlements_deal_idx").on(t.dealId),
+    index("customer_entitlements_delivery_type_idx").on(t.deliveryTypeId),
+    index("customer_entitlements_expires_idx").on(t.expiresAt),
+  ],
+);
+
+export const entitlementRedemptions = sqliteTable(
+  "entitlement_redemptions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    entitlementId: integer("entitlement_id")
+      .notNull()
+      .references(() => customerEntitlements.id),
+    quantity: integer("quantity").notNull().default(1),
+    redeemedAt: integer("redeemed_at").notNull(),
+    deliveryId: integer("delivery_id").references(() => deliveries.id, { onDelete: "set null" }),
+    note: text("note"),
+    revokedAt: integer("revoked_at"),
+    revokedBy: integer("revoked_by").references(() => users.id, { onDelete: "set null" }),
+    revokeReason: text("revoke_reason"),
+    createdAt: integer("created_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    check("entitlement_redemptions_qty_check", sql`"quantity" > 0`),
+    index("entitlement_redemptions_entitlement_idx").on(t.entitlementId),
+    index("entitlement_redemptions_delivery_idx").on(t.deliveryId),
+  ],
+);
+
+export const entitlementEvents = sqliteTable(
+  "entitlement_events",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    entitlementId: integer("entitlement_id")
+      .notNull()
+      .references(() => customerEntitlements.id),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    entitlementTitle: text("entitlement_title").notNull(),
+    eventType: text("event_type").notNull(),
+    dataJson: text("data_json"),
+    createdAt: integer("created_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    check(
+      "entitlement_events_type_check",
+      sql`"event_type" IN ('create', 'update', 'redeem', 'revoke', 'void', 'delete')`,
+    ),
+    index("entitlement_events_entitlement_idx").on(t.entitlementId, t.createdAt),
+    index("entitlement_events_customer_idx").on(t.customerId, t.createdAt),
+    index("entitlement_events_type_idx").on(t.eventType, t.createdAt),
+  ],
+);
