@@ -180,7 +180,7 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 2. **团队成员 `/users`**：账户/昵称/真实姓名/电话/微信/岗位/系统角色/雇佣/账户状态。仅 admin 可写。
 3. **渠道资产 `/channels`**：内容/对客渠道账号，负责人 M2M；assistant 看不到登录资产。
 4. **产品目录 `/products`**：类型/状态/是否套餐/价格（分）。
-5. **客户信息 `/customers`**（K39/K41）：分页/模糊搜索/来源渠道/归属人单值/社交账号独立表（列表与导出不展示）；导出 `GET /customers/export.xlsx` 复用列表 WHERE、不分页。**所有 xlsx 导出日期单元格必须走 `lib/excel-date.ts` 的 `excelDate`/`excelDayText`**（伪 UTC Date 对齐 Asia/Shanghai 墙钟），禁止 `new Date(ts)` 直进单元格。
+5. **客户信息 `/customers`**（K39/K41）：分页/模糊搜索（`q` 子串沾边匹配：昵称 / 真实姓名 / 手机 / 微信 / 城市 / 来历 / 备注 + 行业 / 职位 / **标签词**，多词 AND；行业是自由文本，**不做标准化**——「教育类的私董」靠 `q=教育`，近义词由 agent 多跑几次）/来源渠道/归属人单值/社交账号独立表（列表与导出不展示）；导出 `GET /customers/export.xlsx` 复用列表 WHERE、不分页。**所有 xlsx 导出日期单元格必须走 `lib/excel-date.ts` 的 `excelDate`/`excelDayText`**（伪 UTC Date 对齐 Asia/Shanghai 墙钟），禁止 `new Date(ts)` 直进单元格。
 6. **成交记录 `/deals`**（K42）：客户 FK 必填、负责人可空、`deal_date` 新建必填、`delivery_date` 可空（K71 起由关联权益的核销自动回填，**不要手改它表达已交付**，改核销权益）；assistant 只读。列表筛选 `DealFilterBar` 参数：`customerId`/`ownerId`/`customerOwnerId`/`startDate`+`endDate`/`deliveryStartDate`+`deliveryEndDate`/`deliveryStatus=empty|notEmpty`——命名与成交分成列表 flat 参数一致。
 7. **客户画像**（K45–K51）：标签词表 + 客户 M2M + AI 单条/批量打标（批量走后台任务）+ 总览页 `/customers/:id`（`GET /customers/:id/overview`）；AI 推断 `industry` 总是覆盖写回。
 8. **交付管理**（K44）：交付单/交付类型/交付项（项目维度 + 客户维度打勾）；圈子类（kind=circle）有专项工作台 `/deliveries/:id/circle`（+ 甘特/矩阵页）。

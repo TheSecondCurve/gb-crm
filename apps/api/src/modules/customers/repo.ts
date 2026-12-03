@@ -16,13 +16,16 @@ import {
   tags,
   users,
 } from "../../db/schema.js";
-import { fuzzyWhere } from "../../lib/fuzzy.js";
+import { fuzzyWhere, likePattern, type FuzzyExtra } from "../../lib/fuzzy.js";
 import { toOffset } from "../../lib/pagination.js";
 import { buildCustomerIdentityFilterSql } from "../identities/repo.js";
 
 export type CustomerRow = typeof customers.$inferSelect;
 
-/** q 搜索列（§9，SQL 列名）：nickname,real_name,phone,wechat,city,origin_story,notes */
+/**
+ * q 搜索列（§9，SQL 列名）：nickname,real_name,phone,wechat,city,origin_story,notes；
+ * K70 追加 industry,title——「教育类的私董有哪些」这类问题靠 q 沾边匹配，行业是自由文本不做标准化。
+ */
 const SEARCH_COLUMNS = [
   customers.nickname,
   customers.realName,
@@ -31,7 +34,13 @@ const SEARCH_COLUMNS = [
   customers.city,
   customers.originStory,
   customers.notes,
+  customers.industry,
+  customers.title,
 ];
+
+/** K70 追加：标签词也参与 q 搜索——客户挂了名字含关键字的标签即命中（软删标签不算，与 GET 不展开一致） */
+const SEARCH_TAG_NAME: FuzzyExtra = (token) =>
+  sql`EXISTS (SELECT 1 FROM ${customerTags} JOIN ${tags} ON ${tags.id} = ${customerTags.tagId} WHERE ${customerTags.customerId} = ${customers.id} AND ${tags.deletedAt} IS NULL AND ${tags.name} LIKE ${likePattern(token)} ESCAPE '\\')`;
 
 // 每资源独立 sort enum（K21）；customers: updatedAt | createdAt | nickname
 const SORT_COLUMNS = {
@@ -58,7 +67,7 @@ type ListWhereInput = Pick<
 
 function listWhere(query: ListWhereInput, now: number): SQL | undefined {
   const conditions: SQL[] = [isNull(customers.deletedAt)];
-  const fuzzy = fuzzyWhere(query.q ?? "", SEARCH_COLUMNS);
+  const fuzzy = fuzzyWhere(query.q ?? "", SEARCH_COLUMNS, [SEARCH_TAG_NAME]);
   if (fuzzy) conditions.push(fuzzy);
   if (query.customerType !== undefined) {
     conditions.push(eq(customers.customerType, query.customerType));

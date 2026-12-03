@@ -23,6 +23,8 @@ RE_DISPOSITION_REGEX = "filename\\*=UTF-8''([^;\"]+)"
 # 业务日期按北京时间换算（服务端时间戳一律 epoch 毫秒；不依赖运行机器时区）
 SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 DAY_MS = 24 * 60 * 60 * 1000
+# members 自动翻页的名单上限：每页最多 100 条，1000 条 = 10 次请求；与 SQL 端点读上限一致
+MEMBERS_MAX_ROWS = 1000
 
 
 def _login_hint(base: str) -> str:
@@ -112,7 +114,7 @@ def parse_args(argv: list[str]) -> tuple[str, str, dict[str, str], str | None]:
             "用法:\n"
             "  gb-crm.py me\n"
             "  gb-crm.py identities                     # 查看内部身份标识及在期/历史人数汇总\n"
-            "  gb-crm.py members sidong                 # 查在期私董（支持族群或子 code，如 sd_founder）\n"
+            "  gb-crm.py members sidong                 # 查在期私董名单（支持族群或子 code，如 sd_founder；q=教育 按关键字沾边筛）\n"
             "  gb-crm.py members sidong status=expired  # 查历史私董（未续费召回池）；status=all 查全部\n"
             "  gb-crm.py entitlements                    # 查待核销权益（status=all 查全部；customerId= / identityGroup=sidong / expiringDays=30）\n"
             "  gb-crm.py grant 101 title=\"1v1 商业咨询\" [count=1] [expires=2027-07-31] [dealId=7]   # 给客户登记权益\n"
@@ -299,15 +301,29 @@ def cmd_identities(argv: list[str]) -> None:
 def cmd_members(argv: list[str]) -> None:
     if not argv or argv[0] in ("-h", "--help"):
         die(
-            "用法: gb-crm.py members <group_or_code> [status=active|expired|all] [q=关键字] [ownerId=1] [page=1] [pageSize=100]\n"
+            "用法: gb-crm.py members <group_or_code> [status=active|expired|all] [q=关键字] [ownerId=1] [pageSize=100] [page=1]\n"
             "按内部身份族群（如 sidong）或细分标识（如 sd_mini / sd_member / sd_founder / sd_advisor）查客户名单。\n"
-            "status 默认 active（在期）；expired 查历史（大类自动排除已升级在期者）；all 查全部。",
+            "status 默认 active（在期）；expired 查历史（大类自动排除已升级在期者）；all 查全部。\n"
+            "q 是模糊搜索（子串，沾边即可）：昵称 / 行业 / 职位 / 城市 / 标签词 / 来历 / 备注，多个词用空格分开（都要命中）。\n"
+            "  例：members sidong q=教育            # 在期私董里和教育沾边的（行业或标签带「教育」）\n"
+            "      members sidong q=教育 status=all  # 含历史。近义词（教培 / 留学 / 培训）各跑一次再合并去重。\n"
+            "默认自动翻页把名单拉全（上限 1000 条）；指定 page=N 则只取该页。",
             0 if argv[:1] in (["-h"], ["--help"]) else 2,
         )
     key = argv[0].strip()
     if not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", key):
         die(f"无效身份标识: {key}（应为小写字母开头的英文 code/groupCode，如 sidong / sd_founder）")
     extra = parse_kv(argv[1:])
+    # 只放行客户列表真认识的参数：接口会静默忽略不认识的 query（如 industry=），等于悄悄不过滤
+    only_keys(
+        extra,
+        {
+            "status", "identityStatus", "q", "ownerId", "customerType", "tagId", "tagIds",
+            "entitlementStatus", "sort", "order", "page", "pageSize",
+        },
+        "members",
+    )
+    single_page = "page" in extra
     query: dict[str, str] = {
         "identityKey": key,
         "identityStatus": extra.pop("status", extra.pop("identityStatus", "active")),
@@ -315,9 +331,32 @@ def cmd_members(argv: list[str]) -> None:
     }
     query.update(extra)
     base, token, _scope = load_creds()
-    url = base + "/api/v1/customers?" + urllib.parse.urlencode(query)
-    status, text = request("GET", url, token, None)
-    report(status, text, base)
+    rows: list = []
+    total = 0
+    meta: dict = {}
+    page = int(query.get("page", "1"))
+    while True:
+        query["page"] = str(page)
+        url = base + "/api/v1/customers?" + urllib.parse.urlencode(query)
+        status, text = request("GET", url, token, None)
+        if not 200 <= status < 300:
+            report(status, text, base)
+        body = json.loads(text)
+        rows.extend(body["data"])
+        meta = body["meta"]
+        total = int(meta["total"])
+        if single_page or len(rows) >= total or len(rows) >= MEMBERS_MAX_ROWS:
+            break
+        page += 1
+    print("HTTP 200", file=sys.stderr)
+    if len(rows) < total:
+        print(
+            f"名单未拉全：只返回前 {len(rows)} 条（共 {total} 条），请加条件收敛（如 q= / ownerId=）",
+            file=sys.stderr,
+        )
+    if not single_page:
+        meta = {**meta, "page": 1, "pageSize": len(rows)}
+    sys.stdout.write(json.dumps({"data": rows, "meta": meta}, ensure_ascii=False) + "\n")
 
 
 def call(method: str, path: str, body: dict | None = None) -> None:

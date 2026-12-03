@@ -561,6 +561,45 @@ describe("GET /api/v1/customers 列表", () => {
     expect(none.json().meta.total).toBe(0);
   });
 
+  it("q 也命中行业 / 职位 / 标签词（K70 追加：与关键字沾边即可）；软删标签不再命中", async () => {
+    const { cookie } = await loginAsRole("admin");
+    const bizSchool = tagIdByName("商学院");
+    const founder = tagIdByName("创业者");
+    const tagRes = await post("/api/v1/tags", cookie, { name: "教育从业者", scope: "other" });
+    expect(tagRes.statusCode).toBe(201);
+    const eduTag = tagRes.json().data.id as number;
+
+    await post("/api/v1/customers", cookie, {
+      nickname: "行业客户",
+      industry: "在线教育行业，面向 K12 教师",
+    });
+    await post("/api/v1/customers", cookie, { nickname: "职位客户", title: "小学教师" });
+    await post("/api/v1/customers", cookie, { nickname: "标签客户", tagIds: [bizSchool] });
+    await post("/api/v1/customers", cookie, { nickname: "另一标签客户", tagIds: [founder] });
+    const edu = await post("/api/v1/customers", cookie, { nickname: "自建标签客户", tagIds: [eduTag] });
+    expect(edu.statusCode).toBe(201);
+
+    const nicknames = async (q: string) => {
+      const res = await get(`/api/v1/customers?q=${encodeURIComponent(q)}`, cookie);
+      return (res.json().data as { nickname: string }[]).map((c) => c.nickname).sort();
+    };
+    // 行业（自由文本子串）
+    expect(await nicknames("教育")).toEqual(["自建标签客户", "行业客户"]);
+    expect(await nicknames("K12")).toEqual(["行业客户"]);
+    // 职位
+    expect(await nicknames("教师")).toEqual(["行业客户", "职位客户"].sort());
+    // 标签词（子串）
+    expect(await nicknames("学院")).toEqual(["标签客户"]);
+    expect(await nicknames("创业者")).toEqual(["另一标签客户"]);
+    // 多 token AND：每个词都要沾边（字段可以不同）
+    expect(await nicknames("教育 在线")).toEqual(["行业客户"]);
+    expect(await nicknames("教育 创业")).toEqual([]);
+
+    // 软删标签不再参与搜索（与 GET 不展开软删标签一致）
+    await del(`/api/v1/tags/${eduTag}`, cookie);
+    expect(await nicknames("教育")).toEqual(["行业客户"]);
+  });
+
   it("过滤 customerType/ownerId 生效；非法枚举 → 422", async () => {
     const { cookie } = await loginAsRole("admin");
     const u1 = await seedUser(tmp.db, { username: "o1", nickname: "一" });

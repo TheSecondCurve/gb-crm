@@ -13,12 +13,30 @@ export function escapeLike(token: string): string {
   return token.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
-export function fuzzyWhere(q: string, columns: readonly AnySQLiteColumn[]): SQL | undefined {
+/** token → 已转义、两侧包 `%` 的 LIKE 模式 */
+export function likePattern(token: string): string {
+  return `%${escapeLike(token)}%`;
+}
+
+/**
+ * 关联表的追加匹配（如「客户挂了名字含关键字的标签」）：拿到原始 token，返回一个与各列 OR 在一起的条件。
+ * 要做 LIKE 时自己拼 `likePattern(token)` 并带 `ESCAPE '\'`。
+ */
+export type FuzzyExtra = (token: string) => SQL;
+
+export function fuzzyWhere(
+  q: string,
+  columns: readonly AnySQLiteColumn[],
+  extras: readonly FuzzyExtra[] = [],
+): SQL | undefined {
   const tokens = fuzzyTokens(q);
-  if (tokens.length === 0 || columns.length === 0) return undefined;
+  if (tokens.length === 0 || (columns.length === 0 && extras.length === 0)) return undefined;
   const perToken = tokens.map((token) => {
-    const pattern = `%${escapeLike(token)}%`;
-    return or(...columns.map((col) => sql`${col} LIKE ${pattern} ESCAPE '\\'`));
+    const pattern = likePattern(token);
+    return or(
+      ...columns.map((col) => sql`${col} LIKE ${pattern} ESCAPE '\\'`),
+      ...extras.map((extra) => extra(token)),
+    );
   });
   return and(...perToken);
 }
