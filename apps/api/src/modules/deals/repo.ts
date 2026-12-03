@@ -119,6 +119,19 @@ export function softDeleteDeal(
     .run().changes;
 }
 
+/**
+ * K71：权益核销自动回填 / 回滚 delivery_date。无 OCC 的内部系统写（同 customers.touchCustomer），
+ * 只在 deals.delivery_date 仍为空、或仍等于权益台账记录的自动回填快照时由 service 调用——人工填写值永不触碰。
+ */
+export function setDealDeliveryDate(
+  db: Db,
+  id: number,
+  deliveryDate: number | null,
+  set: { updatedAt: number; updatedBy: number | null },
+): void {
+  db.update(deals).set({ deliveryDate, ...set }).where(eq(deals.id, id)).run();
+}
+
 /** 返回 ids 中仍然 live 的客户 id 集合（FK 校验：软删/不存在 → 422） */
 export function findLiveCustomerIds(db: Db, ids: readonly number[]): Set<number> {
   if (ids.length === 0) return new Set();

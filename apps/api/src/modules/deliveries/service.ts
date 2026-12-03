@@ -22,6 +22,7 @@ import { createAudit, updateAudit, type AuditContext } from "../../lib/audit.js"
 import { applyScalarPatch } from "../../lib/patch-kernel.js";
 import { conflict, notFound, unprocessable } from "../../plugins/error-handler.js";
 import { assembleCustomers, type CustomerDto } from "../customers/assemble.js";
+import { recomputeCustomerIdentities } from "../identities/sync.js";
 import {
   assembleDeliverable,
   assembleDeliverables,
@@ -181,6 +182,10 @@ export function createDelivery(db: Db, body: DeliveryWrite, ctx: AuditContext): 
       ...createAudit(ctx),
     });
     replaceDeliveryCustomers(tx, id, body.customerIds);
+    // K70：事务内同步重算交付单关联客户的自动内部身份
+    if (body.customerIds.length > 0) {
+      recomputeCustomerIdentities(tx, body.customerIds, ctx);
+    }
     return assembleDelivery(tx, getDeliveryByIdAny(tx, id)!);
   });
 }
@@ -196,6 +201,7 @@ export function patchDelivery(
   return inTx(db, (tx) => {
     if (patch.deliveryTypeId !== undefined) assertLiveType(tx, patch.deliveryTypeId);
     if (patch.customerIds !== undefined) assertLiveCustomers(tx, patch.customerIds);
+    const prevCustomerIds = getDeliveryCustomerIds(tx, id);
 
     applyScalarPatch(patch, ctx, {
       scalarKeys: DELIVERY_PATCHABLE_KEYS,
@@ -210,16 +216,26 @@ export function patchDelivery(
     if (patch.customerIds !== undefined) {
       replaceDeliveryCustomers(tx, id, patch.customerIds);
     }
+    const affected = new Set<number>([...prevCustomerIds, ...(patch.customerIds ?? [])]);
+    if (affected.size > 0) {
+      recomputeCustomerIdentities(tx, [...affected], ctx);
+    }
     return assembleDelivery(tx, getDeliveryByIdAny(tx, id)!);
   });
 }
 
 export function deleteDelivery(db: Db, id: number, ctx: AuditContext): void {
-  const changes = softDeleteDelivery(db, id, {
-    deletedAt: ctx.now,
-    ...updateAudit(ctx),
+  inTx(db, (tx) => {
+    const prevCustomerIds = getDeliveryCustomerIds(tx, id);
+    const changes = softDeleteDelivery(tx, id, {
+      deletedAt: ctx.now,
+      ...updateAudit(ctx),
+    });
+    if (changes === 0) throw notFound("交付记录不存在");
+    if (prevCustomerIds.size > 0) {
+      recomputeCustomerIdentities(tx, [...prevCustomerIds], ctx);
+    }
   });
-  if (changes === 0) throw notFound("交付记录不存在");
 }
 
 // ---- deliverables（交付项）----

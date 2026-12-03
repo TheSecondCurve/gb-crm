@@ -1,15 +1,18 @@
 import { useCallback, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { can, customerTypeLabels } from "@gb-crm/shared";
 import { useNavigate } from "react-router-dom";
 
 import { api, ApiError, buildQuery } from "../api/client";
-import type { CustomerDto, TagDto } from "../api/types";
+import { fetchAllTags } from "../api/tags";
+import type { CustomerDto, IdentityTypeDto } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
 import { customerColumns } from "../columns/customers";
 import { optionsOf } from "../columns/common";
+import { shanghaiDayToMs } from "../components/BusinessIdentitiesSection";
 import { DataGrid, Pagination } from "../components/DataGrid/DataGrid";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { IdentityFilterBar, type IdentityFilterValue } from "../components/IdentityFilterBar";
 import { RecordFormModal } from "../components/RecordFormModal";
 import { SearchBar } from "../components/SearchBar";
 import { useToast } from "../components/Toast";
@@ -20,7 +23,18 @@ export function CustomersPage() {
   const role = me?.systemRole ?? null;
   const showToast = useToast();
   const navigate = useNavigate();
-  const list = useResourceList<CustomerDto>("customers", "customerType", undefined, "tagId");
+  const queryClient = useQueryClient();
+  const [identityFilter, setIdentityFilter] = useState<IdentityFilterValue>({});
+  const fixedQuery = useMemo(() => {
+    const q: Record<string, string | number | undefined> = {};
+    if (identityFilter.identityGroup) q.identityGroup = identityFilter.identityGroup;
+    if (identityFilter.identity) q.identity = identityFilter.identity;
+    if (identityFilter.identityStatus && (identityFilter.identityGroup || identityFilter.identity)) {
+      q.identityStatus = identityFilter.identityStatus;
+    }
+    return Object.keys(q).length > 0 ? q : undefined;
+  }, [identityFilter]);
+  const list = useResourceList<CustomerDto>("customers", "customerType", fixedQuery, "tagId");
   const columns = useMemo(() => customerColumns(role), [role]);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<CustomerDto | null>(null);
@@ -32,17 +46,26 @@ export function CustomersPage() {
   const canCreate = can(role, "customers", "create");
   const canUpdate = can(role, "customers", "update");
   const canDelete = can(role, "customers", "delete");
-  // K31：批量改归属人需要 updateOwners（admin/operator）；assistant 不出现选择列
+  // K31：批量改归属人需要 updateOwners（admin/operator）；K70：批量赋予内部身份需要 updateIdentities
   const canUpdateOwners = can(role, "customers", "updateOwners");
+  const canUpdateIdentities = can(role, "customers", "updateIdentities");
+  const canBatch = canUpdateOwners || canUpdateIdentities;
 
   // 行级批量选择：选中行在 DataGrid 由受控 selectedIds 持有；翻页/搜索/筛选/取消时清空
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [batchOwner, setBatchOwner] = useState("");
+  const [batchIdentityId, setBatchIdentityId] = useState("");
+  const [batchIdentityEndsDay, setBatchIdentityEndsDay] = useState("2027-07-31");
   const [batchBusy, setBatchBusy] = useState(false);
 
   const clearSelection = () => {
     setSelectedIds([]);
     setBatchOwner("");
+    setBatchIdentityId("");
+  };
+  const changeIdentityFilter = (next: IdentityFilterValue) => {
+    clearSelection();
+    setIdentityFilter(next);
   };
   const changeSearch = (q: string) => {
     clearSelection();
@@ -91,11 +114,38 @@ export function CustomersPage() {
     }
   };
 
-  // K45：标签筛选下拉选项（词表；空=全部）
+  // 批量内部身份选项（仅在选择条可见时拉取）
+  const { data: identityOptions = [] } = useQuery({
+    queryKey: ["identities", "batch-options"],
+    enabled: canUpdateIdentities && selectedIds.length > 0,
+    queryFn: async () =>
+      (await api.get<{ data: IdentityTypeDto[] }>("/identities?pageSize=100&enabled=true"))?.data ?? [],
+  });
+
+  const applyBatchIdentity = async () => {
+    if (!batchIdentityId || selectedIds.length === 0) return;
+    setBatchBusy(true);
+    try {
+      await api.post("/customers/identities/batch", {
+        customerIds: selectedIds,
+        identityTypeId: Number(batchIdentityId),
+        endsAt: shanghaiDayToMs(batchIdentityEndsDay, "end"),
+      });
+      showToast(`已为 ${selectedIds.length} 个客户赋予内部身份`);
+      clearSelection();
+      await queryClient.invalidateQueries({ queryKey: ["identities"] });
+      await list.invalidate();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "批量赋予身份失败，请稍后重试");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  // K45：标签筛选下拉选项（分页拉全，不截断 100 条）
   const { data: tagOptions = [] } = useQuery({
     queryKey: ["tags", "options"],
-    queryFn: async () =>
-      (await api.get<{ data: TagDto[] }>("/tags?pageSize=100"))?.data ?? [],
+    queryFn: () => fetchAllTags("customer"),
   });
 
   const patchRow = useCallback(async (id: number, body: Record<string, unknown>) => {
@@ -103,9 +153,11 @@ export function CustomersPage() {
     return res!.data;
   }, []);
 
-  // 导出 Excel：跟随当前搜索/类型/标签筛选（与列表、bulkGenerate 同一 WHERE），同源 attachment 下载
+  // 导出 Excel：跟随当前搜索/类型/标签/内部身份筛选（与列表同一 WHERE），同源 attachment 下载
   const exportXlsx = () => {
-    const params: Record<string, string | number | boolean | null | undefined> = {};
+    const params: Record<string, string | number | boolean | null | undefined> = {
+      ...fixedQuery,
+    };
     if (list.q) params.q = list.q;
     if (list.filter) params.customerType = list.filter;
     if (list.secondFilter) params.tagId = Number(list.secondFilter);
@@ -232,30 +284,66 @@ export function CustomersPage() {
           )}
         </div>
       </div>
+      <IdentityFilterBar value={identityFilter} onChange={changeIdentityFilter} />
       <div className="card">
-        {canUpdateOwners && selectedIds.length > 0 && (
+        {canBatch && selectedIds.length > 0 && (
           <div className="batch-bar">
             <span className="batch-count">已选 {selectedIds.length} 项</span>
-            <select
-              aria-label="批量归属人"
-              value={batchOwner}
-              onChange={(e) => setBatchOwner(e.target.value)}
-            >
-              <option value="">选择归属人…</option>
-              {userOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.nickname}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={batchOwner === "" || batchBusy}
-              onClick={() => void applyBatchOwner()}
-            >
-              {batchBusy ? "更新中…" : "应用归属人"}
-            </button>
+            {canUpdateOwners && (
+              <>
+                <select
+                  aria-label="批量归属人"
+                  value={batchOwner}
+                  onChange={(e) => setBatchOwner(e.target.value)}
+                >
+                  <option value="">选择归属人…</option>
+                  {userOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.nickname}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={batchOwner === "" || batchBusy}
+                  onClick={() => void applyBatchOwner()}
+                >
+                  {batchBusy ? "更新中…" : "应用归属人"}
+                </button>
+              </>
+            )}
+            {canUpdateIdentities && (
+              <>
+                <select
+                  aria-label="批量赋予内部身份"
+                  value={batchIdentityId}
+                  onChange={(e) => setBatchIdentityId(e.target.value)}
+                >
+                  <option value="">选择内部身份…</option>
+                  {identityOptions.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.groupName} · {it.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="date"
+                  aria-label="批量身份截止日期"
+                  value={batchIdentityEndsDay}
+                  onChange={(e) => setBatchIdentityEndsDay(e.target.value)}
+                  title="截止日期（留空=长期有效）"
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={batchIdentityId === "" || batchBusy}
+                  onClick={() => void applyBatchIdentity()}
+                >
+                  赋予身份
+                </button>
+              </>
+            )}
             <button type="button" onClick={clearSelection}>
               取消选择
             </button>
@@ -271,7 +359,7 @@ export function CustomersPage() {
             queryKey={list.queryKey}
             patchRow={patchRow}
             emptyHint={canCreate ? "点右上角「新增」创建第一条客户" : "当前筛选条件下暂无客户"}
-            selectable={canUpdateOwners}
+            selectable={canBatch}
             selectedIds={selectedIds}
             onSelectionChange={setSelectedIds}
             renderRowActions={

@@ -22,6 +22,24 @@ import {
   deliverableDimensionSchema,
   employmentStatusLabels,
   employmentStatusSchema,
+  entitlementEventTypeLabels,
+  entitlementEventTypeSchema,
+  entitlementSourceLabels,
+  entitlementSourceSchema,
+  entitlementStatusFilterLabels,
+  entitlementStatusFilterSchema,
+  entitlementStatusLabels,
+  entitlementStatusSchema,
+  identityRuleTargetTypeLabels,
+  identityRuleTargetTypeSchema,
+  identitySourceLabels,
+  identitySourceSchema,
+  identityStatusFilterLabels,
+  identityStatusFilterSchema,
+  identityStatusLabels,
+  identityStatusSchema,
+  identityValidityModeLabels,
+  identityValidityModeSchema,
   jobTitleLabels,
   jobTitleSchema,
   materialKindLabels,
@@ -69,11 +87,20 @@ const ALL: [name: string, schema: z.ZodEnum<[string, ...string[]]>, labels: Reco
     ["payoutBatchStatus", payoutBatchStatusSchema, payoutBatchStatusLabels],
     ["copyDimension", copyDimensionSchema, copyDimensionLabels],
     ["copyAuditVerdict", copyAuditVerdictSchema, copyAuditVerdictLabels],
+    ["identityRuleTargetType", identityRuleTargetTypeSchema, identityRuleTargetTypeLabels],
+    ["identityValidityMode", identityValidityModeSchema, identityValidityModeLabels],
+    ["identitySource", identitySourceSchema, identitySourceLabels],
+    ["identityStatus", identityStatusSchema, identityStatusLabels],
+    ["identityStatusFilter", identityStatusFilterSchema, identityStatusFilterLabels],
+    ["entitlementStatus", entitlementStatusSchema, entitlementStatusLabels],
+    ["entitlementStatusFilter", entitlementStatusFilterSchema, entitlementStatusFilterLabels],
+    ["entitlementSource", entitlementSourceSchema, entitlementSourceLabels],
+    ["entitlementEventType", entitlementEventTypeSchema, entitlementEventTypeLabels],
   ];
 
 describe("枚举与 labels 完整性（Appendix A.5 全量）", () => {
-  it("21 个枚举都在", () => {
-    expect(ALL).toHaveLength(21);
+  it("30 个枚举都在", () => {
+    expect(ALL).toHaveLength(30);
   });
 
   for (const [name, schema, labels] of ALL) {

@@ -30,6 +30,8 @@ export interface CustomerDto {
   socialAccounts: { platform: string; account: string }[];
   /** K45：标签展开（按 sort,name 排序） */
   tags: TagRefDto[];
+  /** K70：客户内部身份（在期优先 + tier 降序） */
+  identities?: CustomerIdentityDto[];
   owner: UserRefDto | null;
   sourceChannels: ChannelRefDto[];
   createdAt: number;
@@ -64,6 +66,83 @@ export interface TagDto extends TagRefDto {
   updatedAt: number;
   createdBy: UserRefDto | null;
   updatedBy: UserRefDto | null;
+}
+
+/** K70 客户内部身份定义 */
+export interface IdentityTypeDto {
+  id: number;
+  code: string;
+  name: string;
+  groupCode: string;
+  groupName: string;
+  tier: number;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** K70 内部身份自动绑定规则 */
+export interface IdentityRuleDto {
+  id: number;
+  identityTypeId: number;
+  identityCode: string | null;
+  identityName: string | null;
+  targetType: "product" | "delivery_type";
+  targetId: number;
+  targetName: string | null;
+  includeGift: boolean;
+  validityMode: "fixed" | "delivery" | "rolling" | "permanent";
+  startsAt: number | null;
+  endsAt: number | null;
+  durationMonths: number | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** K70 客户持有的内部身份（带实时推导的在期/历史状态） */
+export interface CustomerIdentityDto {
+  id: number;
+  identityTypeId: number;
+  code: string;
+  name: string;
+  groupCode: string;
+  groupName: string;
+  tier: number;
+  status: "active" | "expired";
+  startsAt: number | null;
+  endsAt: number | null;
+  source: "auto" | "manual";
+  manualStatus: "active" | "expired" | null;
+  evidence: { dealIds: number[]; deliveryIds: number[] } | null;
+  note: string | null;
+  updatedAt: number;
+}
+
+export interface IdentityGroupSummaryDto {
+  groupCode: string;
+  groupName: string;
+  activeCount: number;
+  expiredCount: number;
+  totalCount: number;
+}
+
+export interface IdentityTypeSummaryDto {
+  id: number;
+  code: string;
+  name: string;
+  groupCode: string;
+  groupName: string;
+  tier: number;
+  enabled: boolean;
+  activeCount: number;
+  expiredCount: number;
+  totalCount: number;
+}
+
+export interface IdentitiesSummaryDto {
+  groups: IdentityGroupSummaryDto[];
+  identities: IdentityTypeSummaryDto[];
 }
 
 /** K46 LLM 打标配置（apiKey 只回掩码） */
@@ -665,4 +744,89 @@ export interface ApiTokenAdminDto {
   lastUsedAt: number | null;
   revokedAt: number | null;
   revokedBy: { id: number; nickname: string } | null;
+}
+
+/** K71 客户权益（状态与剩余次数实时推导） */
+export interface EntitlementDto {
+  id: number;
+  customerId: number;
+  customer: { id: number; nickname: string; ownerId: number | null; ownerName: string | null } | null;
+  title: string;
+  totalCount: number;
+  usedCount: number;
+  remainingCount: number;
+  status: "active" | "exhausted" | "expired" | "voided";
+  source: "deal" | "manual";
+  dealId: number | null;
+  dealOrderNo: string | null;
+  productId: number | null;
+  productName: string | null;
+  deliveryTypeId: number | null;
+  deliveryTypeName: string | null;
+  expiresAt: number | null;
+  daysUntilExpiry: number | null;
+  voidedAt: number | null;
+  voidReason: string | null;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+  createdBy: UserRefDto | null;
+  updatedBy: UserRefDto | null;
+}
+
+/** K71 核销流水（撤销仅标记，不删行） */
+export interface EntitlementRedemptionDto {
+  id: number;
+  entitlementId: number;
+  quantity: number;
+  redeemedAt: number;
+  deliveryId: number | null;
+  deliveryName: string | null;
+  note: string | null;
+  revokedAt: number | null;
+  revokeReason: string | null;
+  createdAt: number;
+  createdBy: UserRefDto | null;
+}
+
+/** K71 权益操作记录（append-only） */
+export interface EntitlementEventDto {
+  id: number;
+  entitlementId: number;
+  customerId: number;
+  customerName: string | null;
+  entitlementTitle: string;
+  eventType: "create" | "update" | "redeem" | "revoke" | "void" | "delete";
+  data: Record<string, unknown> | null;
+  /** 仅 redeem 事件：对应核销流水的 id（撤销核销用） */
+  redemptionId: number | null;
+  /** 仅 redeem 事件：该笔核销是否已被撤销（服务端判定，口径不下放前端） */
+  revoked: boolean | null;
+  createdAt: number;
+  createdBy: UserRefDto | null;
+}
+
+export interface EntitlementDetailDto {
+  entitlement: EntitlementDto;
+  redemptions: EntitlementRedemptionDto[];
+  events: EntitlementEventDto[];
+}
+
+export interface ConvertCandidateDto {
+  dealId: number;
+  customerId: number;
+  customerNickname: string;
+  productId: number | null;
+  productName: string | null;
+  stage: string;
+  dealDate: number;
+  orderNo: string | null;
+}
+
+export interface EntitlementSummaryDto {
+  byStatus: Record<"active" | "exhausted" | "expired" | "voided", { count: number; remainingCount: number }>;
+  expiringSoon: { withinDays: number; count: number; remainingCount: number };
+  byProduct: { productId: number | null; productName: string | null; count: number; remainingCount: number }[];
+  byDeliveryType: { deliveryTypeId: number | null; deliveryTypeName: string | null; count: number; remainingCount: number }[];
+  byOwner: { ownerId: number | null; ownerName: string | null; count: number; remainingCount: number }[];
 }

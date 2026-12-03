@@ -7,6 +7,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { api, ApiError } from "../api/client";
 import { materialFileUrl } from "../api/materials";
+import { fetchAllTags } from "../api/tags";
 import type {
   CustomerMaintenanceRecordDto,
   CustomerOverviewDto,
@@ -17,6 +18,8 @@ import { useAuth } from "../auth/AuthProvider";
 import { badge, centsToYuan, enumBadge, epochMsToDate, formatDateTime, type BadgeTone } from "../columns/common";
 import { customerColumns } from "../columns/customers";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { CustomerEntitlementsCard } from "../components/CustomerEntitlementsCard";
+import { CustomerIdentitiesCard } from "../components/CustomerIdentitiesCard";
 import { MaintenanceRecordFormModal } from "../components/MaintenanceRecordFormModal";
 import { MaterialViewModal } from "../components/MaterialViewModal";
 import { RecordFormModal } from "../components/RecordFormModal";
@@ -62,7 +65,7 @@ export function CustomerOverviewPage() {
   });
   const { data: tagOptions = [], refetch: refetchTagOptions } = useQuery({
     queryKey: ["tags", "options"],
-    queryFn: async () => (await api.get<{ data: TagDto[] }>("/tags?pageSize=100"))?.data ?? [],
+    queryFn: () => fetchAllTags("customer"),
   });
 
   const [aiBusy, setAiBusy] = useState(false);
@@ -290,6 +293,16 @@ export function CustomerOverviewPage() {
           )}
         </div>
       </div>
+
+      {customer && (
+        <CustomerIdentitiesCard
+          customerId={customerId}
+          identities={customer.identities ?? []}
+          onChanged={refetch}
+        />
+      )}
+
+      {customer && <CustomerEntitlementsCard customerId={customerId} onChanged={refetch} />}
 
       <div className="card">
         <div className="card-body">

@@ -24,6 +24,8 @@ import {
 import type { Db } from "../../db/client.js";
 import { notFound, unprocessable } from "../../plugins/error-handler.js";
 import { computeTemperature, computeTemperatureSeries, type TemperatureEvent } from "./temperature.js";
+import { computeIdentityStatus } from "../identities/assemble.js";
+import { listAllLiveCustomerIdentityRows } from "../identities/repo.js";
 import * as repo from "./repo.js";
 import type { CustomerSignalRow, SignalTopicRow } from "./repo.js";
 
@@ -44,6 +46,9 @@ export interface PivotFacts {
   ownerId: number | null;
   ownerName: string | null;
   tagsByScope: Map<string, string[]>;
+  /** K70：客户内部身份大类桶（如「私董（在期）」「私董（历史）」）与细分身份桶 */
+  identityGroupBuckets: string[];
+  identityBuckets: string[];
   channels: string[];
   temperature: number;
   paidTotalCents: number;
@@ -63,6 +68,8 @@ export function assemblePivotFacts(db: Db, windowDays: number, now: number): Map
       ownerId: c.ownerId,
       ownerName: c.ownerName,
       tagsByScope: new Map(),
+      identityGroupBuckets: [],
+      identityBuckets: [],
       channels: [],
       temperature: 0,
       paidTotalCents: 0,
@@ -75,6 +82,34 @@ export function assemblePivotFacts(db: Db, windowDays: number, now: number): Map
     const f = facts.get(t.customerId);
     if (!f) continue;
     f.tagsByScope.set(t.scope, [...(f.tagsByScope.get(t.scope) ?? []), t.name]);
+  }
+  // K70：内部身份大类（组内有在期→「<组>（在期）」，否则→「<组>（历史）」）与细分身份
+  const groupStatusByCustomer = new Map<
+    number,
+    Map<string, { groupName: string; hasActive: boolean }>
+  >();
+  for (const row of listAllLiveCustomerIdentityRows(db)) {
+    const f = facts.get(row.customerId);
+    if (!f) continue;
+    const status = computeIdentityStatus(row, now);
+    f.identityBuckets.push(`${row.name}（${status === "active" ? "在期" : "历史"}）`);
+    let gm = groupStatusByCustomer.get(row.customerId);
+    if (!gm) {
+      gm = new Map();
+      groupStatusByCustomer.set(row.customerId, gm);
+    }
+    const prev = gm.get(row.groupCode);
+    gm.set(row.groupCode, {
+      groupName: row.groupName,
+      hasActive: (prev?.hasActive ?? false) || status === "active",
+    });
+  }
+  for (const [customerId, gm] of groupStatusByCustomer) {
+    const f = facts.get(customerId);
+    if (!f) continue;
+    for (const g of gm.values()) {
+      f.identityGroupBuckets.push(`${g.groupName}（${g.hasActive ? "在期" : "历史"}）`);
+    }
   }
   for (const c of repo.listCustomerChannelRefs(db)) {
     facts.get(c.customerId)?.channels.push(c.name);
@@ -142,6 +177,10 @@ function bucketsOf(axis: PivotAxisKey, f: PivotFacts): string[] {
     return names.length > 0 ? names : ["未打标"];
   }
   switch (axis) {
+    case "identityGroup":
+      return f.identityGroupBuckets.length > 0 ? f.identityGroupBuckets : ["无内部身份"];
+    case "identity":
+      return f.identityBuckets.length > 0 ? f.identityBuckets : ["无内部身份"];
     case "city":
       return [f.city ?? "未填"];
     case "region":

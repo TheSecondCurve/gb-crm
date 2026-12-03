@@ -151,20 +151,25 @@ function replaceRelations(
 export function listCustomersResult(
   db: Db,
   query: CustomerListQuery,
+  now = Date.now(),
 ): { data: CustomerDto[]; total: number } {
-  const { rows, total } = listCustomers(db, query);
-  return { data: assembleCustomers(db, rows), total };
+  const { rows, total } = listCustomers(db, query, now);
+  return { data: assembleCustomers(db, rows, now), total };
 }
 
-export function getCustomerResult(db: Db, id: number): CustomerDto {
+export function getCustomerResult(db: Db, id: number, now = Date.now()): CustomerDto {
   const row = getCustomerByIdAny(db, id);
   if (!row || row.deletedAt !== null) throw notFound("客户不存在");
-  return assembleCustomer(db, row);
+  return assembleCustomer(db, row, now);
 }
 
 /** 导出：与列表同一 WHERE（含筛选），不分页取全部 live 行并展开 */
-export function exportCustomers(db: Db, query: CustomerListQuery): CustomerDto[] {
-  return assembleCustomers(db, listAllCustomers(db, query));
+export function exportCustomers(
+  db: Db,
+  query: CustomerListQuery,
+  now = Date.now(),
+): CustomerDto[] {
+  return assembleCustomers(db, listAllCustomers(db, query, now), now);
 }
 
 /** K69 点查：与列表同一模糊 WHERE，但只回脱敏投影——不经 assembleCustomers，不查任何关联 */
@@ -547,7 +552,7 @@ export function getCustomerOverviewResult(
   if (!row || row.deletedAt !== null) throw notFound("客户不存在");
 
   return {
-    customer: assembleCustomer(db, row),
+    customer: assembleCustomer(db, row, now),
     stats: {
       dealCount: countLiveDealsByCustomer(db, id),
       paidTotalCents: paidTotalCentsByCustomer(db, id),
