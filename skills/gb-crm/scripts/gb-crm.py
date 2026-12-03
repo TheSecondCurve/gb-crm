@@ -25,6 +25,17 @@ SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 DAY_MS = 24 * 60 * 60 * 1000
 # members 自动翻页的名单上限：每页最多 100 条，1000 条 = 10 次请求；与 SQL 端点读上限一致
 MEMBERS_MAX_ROWS = 1000
+# PATH 原样写在命令行时保留的字符：URL 保留字符 + 已编码的 %XX（不二次编码）。其余（中文、空格、#）
+# 按 UTF-8 百分号编码——urllib 不会代劳：中文拼进路径会在发请求时抛 ascii 编码错误并被兜底报成
+# 「无法连接」，# 之后的内容还会被当成 fragment 悄悄丢掉
+PATH_SAFE_CHARS = "/?=&%:@!$'()*+,;~"
+# 落单的 %（后面不是两位十六进制）是字面量而不是转义
+STRAY_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
+def encode_path(path: str) -> str:
+    """把命令行里原样给的 PATH 变成能直接发出去的 URL 路径（查询串写在里面也行）"""
+    return urllib.parse.quote(STRAY_PERCENT_RE.sub("%25", path), safe=PATH_SAFE_CHARS)
 
 
 def _login_hint(base: str) -> str:
@@ -105,7 +116,7 @@ def request(
         raw = exc.read().decode("utf-8", "replace")
         return exc.code, raw
     except Exception as exc:
-        die(f"无法连接: {exc}")
+        die(f"无法连接（{type(exc).__name__}）: {exc}")
 
 
 def parse_args(argv: list[str]) -> tuple[str, str, dict[str, str], str | None]:
@@ -124,6 +135,7 @@ def parse_args(argv: list[str]) -> tuple[str, str, dict[str, str], str | None]:
             "  gb-crm.py upload ./合影.png title=\"现场合影\" description=\"第一排大合影\" folderPath=\"客户A/下午茶\"\n"
             "  gb-crm.py download 3 ./合影.png\n"
             "  gb-crm.py GET /api/v1/customers q=闪光 pageSize=50\n"
+            "  gb-crm.py GET \"/api/v1/customers?q=闪光&pageSize=50\"    # 查询串也可直接写进路径（中文自动编码）\n"
             "  gb-crm.py POST /api/v1/customers --json '{\"nickname\":\"未命名客户\"}'\n"
             "  gb-crm.py PATCH /api/v1/customers/1 --json '{\"nickname\":\"x\",\"updatedAt\":1}'\n"
             "  gb-crm.py DELETE /api/v1/customers/1",
@@ -275,7 +287,7 @@ def cmd_download(argv: list[str]) -> None:
     except urllib.error.HTTPError as exc:
         report(exc.code, exc.read().decode("utf-8", "replace"), base)
     except Exception as exc:
-        die(f"无法连接: {exc}")
+        die(f"无法连接（{type(exc).__name__}）: {exc}")
     if out_path is None:
         m = re.search(RE_DISPOSITION_REGEX, disposition)
         name = urllib.parse.unquote(m.group(1)) if m else f"material-{material_id}"
@@ -536,7 +548,7 @@ def main() -> None:
             return
     method, path, query, payload = parse_args(sys.argv)
     base, token, _scope = load_creds()
-    url = base + path
+    url = base + encode_path(path)
     if query:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(query)
     body = None

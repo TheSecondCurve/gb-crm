@@ -1,6 +1,6 @@
 ---
 name: gb-crm
-version: 0.20.1
+version: 0.20.2
 description: >
   女商 私域运营管理端（gb-crm）本机 HTTP 客户端。用 ~/.gb-crm/credentials.json 的 PAT
   通过单一 SQL 端点或 REST 查询/维护客户、内部身份（私董/小私董/女商私董/创始私董/年度幕僚，在期与历史）、
@@ -1083,4 +1083,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers/lookup q=闪光    
 python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers --json '{"nickname":"闪光姐","originStory":"下午茶经人介绍"}'
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/entitlements/events customerId=101     # 客户权益操作记录
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers/101/entitlements             # 单客户权益 + 核销流水
+python3 "$SKILL_DIR/scripts/gb-crm.py" GET "/api/v1/customers?q=教育&pageSize=50"          # 查询串直接写进路径也行
 ```
+
+查询参数两种写法等价：跟在路径后面的 `key=value`，或直接写进路径的 `?key=value&…`（可混用）。路径里的中文、空格、`#` 由脚本自动百分号编码，已编码的 `%XX` 不会二次编码，照原样写即可。
