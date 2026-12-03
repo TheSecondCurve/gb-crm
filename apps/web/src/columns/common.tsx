@@ -66,11 +66,8 @@ export function epochMsToDate(ts: number | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/**
- * YYYY-MM-DD → 本地时区当天零点的 epoch ms；空 → null（清空语义）。
- * 非空但格式/日期非法 → null（调用方按「无效日期」提示，不静默写库）。
- */
-export function dateToEpochMs(value: unknown): number | null {
+/** YYYY-MM-DD → 本地时区当天零点的 Date；空 / 格式或日期非法（如 2026-02-30）→ null */
+function parseLocalDay(value: unknown): Date | null {
   if (value === null || value === undefined) return null;
   const s = String(value).trim();
   if (s === "") return null;
@@ -84,5 +81,23 @@ export function dateToEpochMs(value: unknown): number | null {
   if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
     return null; // 如 2026-02-30
   }
-  return d.getTime();
+  return d;
+}
+
+/**
+ * YYYY-MM-DD → 本地时区当天零点的 epoch ms；空 → null（清空语义）。
+ * 非空但格式/日期非法 → null（调用方按「无效日期」提示，不静默写库）。
+ */
+export function dateToEpochMs(value: unknown): number | null {
+  return parseLocalDay(value)?.getTime() ?? null;
+}
+
+/**
+ * YYYY-MM-DD → 本地时区当天最后一毫秒（23:59:59.999）的 epoch ms；空 → null。
+ * 用于「有效期至」这类**含当天**的截止时间（K71）：服务端按 `expiresAt < now` 判过期，
+ * 存零点会让截止日当天提前过期。非法日期 → null（同 dateToEpochMs）。
+ */
+export function dateToEpochMsEndOfDay(value: unknown): number | null {
+  const d = parseLocalDay(value);
+  return d ? new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime() : null;
 }

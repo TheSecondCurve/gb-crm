@@ -1,7 +1,12 @@
 import { z } from "zod";
 
-import { customerTypeSchema, socialPlatformSchema } from "../enums.js";
-import { epochMsSchema, pageQuerySchema } from "./common.js";
+import {
+  customerTypeSchema,
+  identityStatusFilterSchema,
+  socialPlatformSchema,
+} from "../enums.js";
+import { csvIdListSchema, epochMsSchema, pageQuerySchema } from "./common.js";
+import { identityCodeSchema } from "./identity.js";
 
 const nullableText = z.string().nullable();
 
@@ -51,6 +56,15 @@ export const customerListQuerySchema = pageQuerySchema.extend({
   channelId: z.coerce.number().int().positive().optional(),
   // K45：按标签筛选（单值等值，UI 一个下拉）
   tagId: z.coerce.number().int().positive().optional(),
+  // K70：多标签 AND 过滤（逗号分隔 id）
+  tagIds: csvIdListSchema.optional(),
+  // K70：按内部身份筛选（族群 groupCode / 细分 code / 自动识别 identityKey + 在期/历史/全部）
+  identityGroup: identityCodeSchema.optional(),
+  identity: identityCodeSchema.optional(),
+  identityKey: identityCodeSchema.optional(),
+  identityStatus: identityStatusFilterSchema.optional(),
+  // K71：按未交付权益筛选（active = 存在待核销权益；all = 曾有任意权益记录）
+  entitlementStatus: z.enum(["active", "all"]).optional(),
 });
 export type CustomerListQuery = z.infer<typeof customerListQuerySchema>;
 

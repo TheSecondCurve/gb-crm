@@ -14,6 +14,7 @@ const WINDOWS = [30, 90, 180, 365] as const;
 
 /** 预置决策切片（一键换轴） */
 const PRESETS: { label: string; x: PivotAxisKey; y: PivotAxisKey }[] = [
+  { label: "私董分布：城市 × 内部身份", x: "city", y: "identityGroup" },
   { label: "办活动看：城市 × 阶段", x: "city", y: "stageTag" },
   { label: "回访看：兴趣 × 温度", x: "interestTag", y: "temperatureBand" },
   { label: "需求地理：城市 × 活跃信号", x: "city", y: "signal" },

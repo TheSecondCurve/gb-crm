@@ -11,6 +11,7 @@ import { customerColumns } from "../columns/customers";
 import { optionsOf } from "../columns/common";
 import { DataGrid, Pagination } from "../components/DataGrid/DataGrid";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { IdentityFilterBar, type IdentityFilterValue } from "../components/IdentityFilterBar";
 import { RecordFormModal } from "../components/RecordFormModal";
 import { SearchBar } from "../components/SearchBar";
 import { useToast } from "../components/Toast";
@@ -21,7 +22,17 @@ export function MyCustomersPage() {
   const role = me?.systemRole ?? null;
   const showToast = useToast();
   const navigate = useNavigate();
-  const list = useResourceList<CustomerDto>("customers", "customerType", { ownerId: me?.id });
+  const [identityFilter, setIdentityFilter] = useState<IdentityFilterValue>({});
+  const fixedQuery = useMemo(() => {
+    const q: Record<string, string | number | undefined> = { ownerId: me?.id };
+    if (identityFilter.identityGroup) q.identityGroup = identityFilter.identityGroup;
+    if (identityFilter.identity) q.identity = identityFilter.identity;
+    if (identityFilter.identityStatus && (identityFilter.identityGroup || identityFilter.identity)) {
+      q.identityStatus = identityFilter.identityStatus;
+    }
+    return q;
+  }, [me?.id, identityFilter]);
+  const list = useResourceList<CustomerDto>("customers", "customerType", fixedQuery);
   const columns = useMemo(() => customerColumns(role), [role]);
   const [editing, setEditing] = useState<CustomerDto | null>(null);
   const [deleting, setDeleting] = useState<CustomerDto | null>(null);
@@ -38,12 +49,12 @@ export function MyCustomersPage() {
     return res!.data;
   }, []);
 
-  // 导出 Excel：跟随当前搜索/类型筛选 + 固定归属人（与列表同一 WHERE）
+  // 导出 Excel：跟随当前搜索/类型/内部身份筛选 + 固定归属人（与列表同一 WHERE）
   const exportXlsx = () => {
     const href = `/api/v1/customers/export.xlsx${buildQuery({
+      ...fixedQuery,
       q: list.q,
       customerType: list.filter,
-      ownerId: me?.id,
     })}`;
     const a = document.createElement("a");
     a.href = href;
@@ -147,6 +158,7 @@ export function MyCustomersPage() {
           )}
         </div>
       </div>
+      <IdentityFilterBar value={identityFilter} onChange={setIdentityFilter} />
       <div className="card">
         <div className="card-body-flush">
           <DataGrid

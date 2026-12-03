@@ -52,6 +52,15 @@ const COLUMNS: ColumnDef[] = [
   { key: "country", header: "国家", width: 10, value: (r) => r.country },
   { key: "city", header: "城市", width: 10, value: (r) => r.city },
   { key: "industry", header: "行业", width: 14, value: (r) => r.industry },
+  {
+    key: "identities",
+    header: "内部身份",
+    width: 24,
+    value: (r) =>
+      r.identities
+        .map((id) => (id.status === "active" ? id.name : `${id.name}(历史)`))
+        .join("、"),
+  },
   { key: "tags", header: "标签", width: 24, value: (r) => r.tags.map((t) => t.name).join("、") },
   { key: "originStory", header: "元故事", width: 30, value: (r) => r.originStory },
   { key: "notes", header: "备注", width: 30, value: (r) => r.notes },

@@ -10,6 +10,10 @@ import type { DealDto } from "../deals/assemble.js";
 import type { DeliveryDto } from "../deliveries/assemble.js";
 import type { MaterialDto } from "../materials/assemble.js";
 import type { CustomerMaintenanceRecordDto } from "../customer-records/assemble.js";
+import {
+  assembleIdentitiesByCustomerId,
+  type CustomerIdentityDto,
+} from "../identities/assemble.js";
 import type { UserRef } from "../users/assemble.js";
 import {
   listCustomerSocialAccountRows,
@@ -52,6 +56,8 @@ export interface CustomerDto {
   lastFollowedAt: number | null;
   socialAccounts: SocialAccountRef[];
   tags: TagRef[];
+  /** K70：客户内部身份（会籍）列表，按在期优先 + tier 降序 */
+  identities: CustomerIdentityDto[];
   owner: UserRef | null;
   sourceChannels: ChannelRef[];
   createdAt: number;
@@ -95,13 +101,18 @@ export function assembleCustomerLookups(rows: readonly CustomerRow[]): CustomerL
   }));
 }
 
-export function assembleCustomers(db: Db, rows: readonly CustomerRow[]): CustomerDto[] {
+export function assembleCustomers(
+  db: Db,
+  rows: readonly CustomerRow[],
+  now = Date.now(),
+): CustomerDto[] {
   const customerIds = rows.map((r) => r.id);
 
-  // 第 2 步：社交账号 / 来源渠道 / 标签 子表各一次批量查
+  // 第 2 步：社交账号 / 来源渠道 / 标签 / 内部身份 子表各一次批量查
   const socialRows = listCustomerSocialAccountRows(db, customerIds);
   const sourceRows = listCustomerSourceChannelRows(db, customerIds);
   const tagRows = listCustomerTagRows(db, customerIds);
+  const identitiesByCustomer = assembleIdentitiesByCustomerId(db, customerIds, now);
 
   // 第 3 步：live 用户（owner/createdBy/updatedBy 展开，软删不展开 → null）
   const userIds = new Set<number>();
@@ -182,6 +193,7 @@ export function assembleCustomers(db: Db, rows: readonly CustomerRow[]): Custome
     lastFollowedAt: row.lastFollowedAt,
     socialAccounts: socialByCustomer.get(row.id) ?? [],
     tags: tagsByCustomer.get(row.id) ?? [],
+    identities: identitiesByCustomer.get(row.id) ?? [],
     owner: userRef(row.ownerId),
     sourceChannels: sourceByCustomer.get(row.id) ?? [],
     createdAt: row.createdAt,
@@ -191,8 +203,8 @@ export function assembleCustomers(db: Db, rows: readonly CustomerRow[]): Custome
   }));
 }
 
-export function assembleCustomer(db: Db, row: CustomerRow): CustomerDto {
-  return assembleCustomers(db, [row])[0]!;
+export function assembleCustomer(db: Db, row: CustomerRow, now = Date.now()): CustomerDto {
+  return assembleCustomers(db, [row], now)[0]!;
 }
 
 // K47 客户总览 DTO（customer + 统计 + 消费记录 + 当前有效圈子；K54 + 交付资料；K55 + 维护记录）

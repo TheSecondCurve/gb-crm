@@ -11,6 +11,7 @@ describe("面包屑（breadcrumbLabel）", () => {
     expect(breadcrumbLabel("/settings")).toBe("系统设置");
     expect(breadcrumbLabel("/business-settings")).toBe("客户标签词表");
     expect(breadcrumbLabel("/my/customers")).toBe("我的客户");
+    expect(breadcrumbLabel("/entitlements")).toBe("客户权益");
   });
 
   it("详情页沿 parent 返回菜单模块名", () => {

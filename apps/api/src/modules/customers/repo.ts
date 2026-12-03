@@ -16,12 +16,16 @@ import {
   tags,
   users,
 } from "../../db/schema.js";
-import { fuzzyWhere } from "../../lib/fuzzy.js";
+import { fuzzyWhere, likePattern, type FuzzyExtra } from "../../lib/fuzzy.js";
 import { toOffset } from "../../lib/pagination.js";
+import { buildCustomerIdentityFilterSql } from "../identities/repo.js";
 
 export type CustomerRow = typeof customers.$inferSelect;
 
-/** q 搜索列（§9，SQL 列名）：nickname,real_name,phone,wechat,city,origin_story,notes */
+/**
+ * q 搜索列（§9，SQL 列名）：nickname,real_name,phone,wechat,city,origin_story,notes；
+ * K70 追加 industry,title——「教育类的私董有哪些」这类问题靠 q 沾边匹配，行业是自由文本不做标准化。
+ */
 const SEARCH_COLUMNS = [
   customers.nickname,
   customers.realName,
@@ -30,7 +34,13 @@ const SEARCH_COLUMNS = [
   customers.city,
   customers.originStory,
   customers.notes,
+  customers.industry,
+  customers.title,
 ];
+
+/** K70 追加：标签词也参与 q 搜索——客户挂了名字含关键字的标签即命中（软删标签不算，与 GET 不展开一致） */
+const SEARCH_TAG_NAME: FuzzyExtra = (token) =>
+  sql`EXISTS (SELECT 1 FROM ${customerTags} JOIN ${tags} ON ${tags.id} = ${customerTags.tagId} WHERE ${customerTags.customerId} = ${customers.id} AND ${tags.deletedAt} IS NULL AND ${tags.name} LIKE ${likePattern(token)} ESCAPE '\\')`;
 
 // 每资源独立 sort enum（K21）；customers: updatedAt | createdAt | nickname
 const SORT_COLUMNS = {
@@ -42,12 +52,22 @@ const SORT_COLUMNS = {
 /** 列表 WHERE 的入参（点查只传 q，其余过滤缺席） */
 type ListWhereInput = Pick<
   CustomerListQuery,
-  "q" | "customerType" | "ownerId" | "channelId" | "tagId"
+  | "q"
+  | "customerType"
+  | "ownerId"
+  | "channelId"
+  | "tagId"
+  | "tagIds"
+  | "identityGroup"
+  | "identity"
+  | "identityKey"
+  | "identityStatus"
+  | "entitlementStatus"
 >;
 
-function listWhere(query: ListWhereInput): SQL | undefined {
+function listWhere(query: ListWhereInput, now: number): SQL | undefined {
   const conditions: SQL[] = [isNull(customers.deletedAt)];
-  const fuzzy = fuzzyWhere(query.q ?? "", SEARCH_COLUMNS);
+  const fuzzy = fuzzyWhere(query.q ?? "", SEARCH_COLUMNS, [SEARCH_TAG_NAME]);
   if (fuzzy) conditions.push(fuzzy);
   if (query.customerType !== undefined) {
     conditions.push(eq(customers.customerType, query.customerType));
@@ -65,8 +85,37 @@ function listWhere(query: ListWhereInput): SQL | undefined {
   // K45：按标签等值过滤（customer_tags 含该标签即命中）
   if (query.tagId !== undefined) {
     conditions.push(
-      sql`${customers.id} IN (
-        SELECT customer_id FROM customer_tags WHERE tag_id = ${query.tagId}
+      sql`EXISTS (
+        SELECT 1 FROM customer_tags ct WHERE ct.customer_id = ${customers.id} AND ct.tag_id = ${query.tagId}
+      )`,
+    );
+  }
+  // K70：多标签 AND 过滤
+  if (query.tagIds !== undefined && query.tagIds.length > 0) {
+    for (const tid of new Set(query.tagIds)) {
+      conditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM customer_tags ct WHERE ct.customer_id = ${customers.id} AND ct.tag_id = ${tid}
+        )`,
+      );
+    }
+  }
+  // K70：内部身份过滤（族群 / 细分 / 统一 key + 在期/历史/全部）
+  const identityCond = buildCustomerIdentityFilterSql(query, now, sql`${customers.id}`);
+  if (identityCond) conditions.push(identityCond);
+  // K71：按权益筛选（active = 存在待核销权益；all = 曾有任意未软删权益）
+  if (query.entitlementStatus === "active") {
+    conditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM customer_entitlements ce
+        WHERE ce.customer_id = ${customers.id} AND ce.deleted_at IS NULL AND ce.voided_at IS NULL
+          AND (ce.expires_at IS NULL OR ce.expires_at >= ${now}) AND ce.used_count < ce.total_count
+      )`,
+    );
+  } else if (query.entitlementStatus === "all") {
+    conditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM customer_entitlements ce WHERE ce.customer_id = ${customers.id} AND ce.deleted_at IS NULL
       )`,
     );
   }
@@ -76,8 +125,9 @@ function listWhere(query: ListWhereInput): SQL | undefined {
 export function listCustomers(
   db: Db,
   query: CustomerListQuery,
+  now = Date.now(),
 ): { rows: CustomerRow[]; total: number } {
-  const where = listWhere(query);
+  const where = listWhere(query, now);
   // 默认 sort=updatedAt&order=desc，并列 id DESC（§9）
   const sortCol = SORT_COLUMNS[query.sort ?? "updatedAt"];
   const dir = query.order === "asc" ? asc : desc;
@@ -95,13 +145,17 @@ export function listCustomers(
 }
 
 /** 导出用：与列表同一 WHERE（listWhere），不分页，取全部 live 行 */
-export function listAllCustomers(db: Db, query: CustomerListQuery): CustomerRow[] {
+export function listAllCustomers(
+  db: Db,
+  query: CustomerListQuery,
+  now = Date.now(),
+): CustomerRow[] {
   const sortCol = SORT_COLUMNS[query.sort ?? "updatedAt"];
   const dir = query.order === "asc" ? asc : desc;
   return db
     .select()
     .from(customers)
-    .where(listWhere(query))
+    .where(listWhere(query, now))
     .orderBy(dir(sortCol), desc(customers.id))
     .all();
 }
@@ -114,7 +168,7 @@ export function lookupCustomers(
   db: Db,
   query: CustomerLookupQuery,
 ): { rows: CustomerRow[]; total: number } {
-  const where = listWhere({ q: query.q });
+  const where = listWhere({ q: query.q }, 0);
   const rows = db
     .select()
     .from(customers)

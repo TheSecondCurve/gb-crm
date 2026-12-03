@@ -20,6 +20,8 @@ import { customerRecordsRoutes } from "./modules/customer-records/routes.js";
 import { dealCommissionsRoutes } from "./modules/deal-commissions/routes.js";
 import { dealsRoutes } from "./modules/deals/routes.js";
 import { deliveriesRoutes } from "./modules/deliveries/routes.js";
+import { entitlementsRoutes } from "./modules/entitlements/routes.js";
+import { identitiesRoutes } from "./modules/identities/routes.js";
 import { insightsRoutes } from "./modules/insights/routes.js";
 import { productsRoutes } from "./modules/products/routes.js";
 import { jobsRoutes } from "./modules/jobs/routes.js";
@@ -103,7 +105,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     payoutBatchesRoutes(instance, { db, now: clock });
     dealsRoutes(instance, { db, now: clock });
     deliveriesRoutes(instance, { db, now: clock });
+    entitlementsRoutes(instance, { db, now: clock });
     tagsRoutes(instance, { db, now: clock });
+    identitiesRoutes(instance, { db, now: clock });
     materialsRoutes(instance, { db, now: clock, s3Fetch });
     corpusRoutes(instance, { db });
     copywritingRoutes(instance, { db, now: clock, llmFetch });

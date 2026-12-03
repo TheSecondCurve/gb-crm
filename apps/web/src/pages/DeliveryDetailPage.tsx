@@ -9,6 +9,7 @@ import type { DeliverableDto, DeliveryDto, MaterialDetailDto, MaterialDto } from
 import { useAuth } from "../auth/AuthProvider";
 import { badge, optionsOf, type BadgeTone } from "../columns/common";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { DeliveryEntitlementsCard } from "../components/DeliveryEntitlementsCard";
 import { DeliveryFormModal } from "../components/DeliveryFormModal";
 import { ItemEditModal } from "../components/ItemEditModal";
 import { ItemFormModal } from "../components/ItemFormModal";
@@ -250,6 +251,13 @@ export function DeliveryDetailPage() {
           </div>
         </div>
       </div>
+
+      {delivery && (
+        <DeliveryEntitlementsCard
+          deliveryId={deliveryId}
+          customerIds={delivery.customers.map((c) => c.id)}
+        />
+      )}
 
       <div className="card">
         <div className="card-head">

@@ -72,6 +72,23 @@ const CONNECTION_STATE_RE = /^\s*(pragma|begin|savepoint)\b/i;
 // M2：凭据材料黑名单——密码哈希 / PAT 哈希列，与会话表（裸 session id 即凭据）。
 const CREDENTIAL_COLUMN_RE = /^(password_hash|token_hash)$/;
 const SESSIONS_TABLE_RE = /\bsessions\b/i;
+// K71：权益台账三表禁止经 SQL 端点直写——余额（used_count）、核销流水与操作记录必须成对变更，
+// 直写会让三者不一致且不留痕。绊线不是墙（去注释、转小写后做表名匹配，特殊写法可绕过），
+// 读路径不受影响（Agent 仍可只读查 v_customer_entitlements 与流水表）。
+const PROTECTED_WRITE_TABLES_RE =
+  /\b(customer_entitlements|entitlement_redemptions|entitlement_events)\b/i;
+
+/** 去掉 SQL 的行注释与块注释（防用注释把表名拆成两半绕过），转小写 */
+function stripSqlComments(sqlText: string): string {
+  return sqlText
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--[^\n]*/g, " ")
+    .toLowerCase();
+}
+
+function touchesProtectedWriteTable(sqlText: string): boolean {
+  return PROTECTED_WRITE_TABLES_RE.test(stripSqlComments(sqlText));
+}
 
 function toSqlError(err: unknown): ApiError {
   if (err instanceof Database.SqliteError) return new ApiError(422, "SQL_ERROR", err.message);
@@ -108,6 +125,15 @@ export function agentRoutes(app: FastifyInstance, opts: AgentRoutesOptions): voi
     // DDL 全局禁止（先于授权判定）：无论 scope / 角色，端点都不允许改表结构。
     if (DDL_KEYWORDS.has(firstKeywordOf(sql))) {
       throw forbidden("SQL 端点禁止执行 DDL（CREATE / ALTER / DROP）");
+    }
+
+    // K71：权益三表禁止直写。放在 prepare **之前**——与 DDL 拦截同理：写语句不该先过
+    // SQLite 解析（约束冲突会以 422 SQL_ERROR 暴露，绕过本绊线的 403 语义）。
+    // 只对非只读词形生效：SELECT / WITH 查询（含查 v_customer_entitlements 视图）不受影响。
+    if (!looksLikeRead && touchesProtectedWriteTable(sql)) {
+      throw forbidden(
+        "权益台账（customer_entitlements / entitlement_redemptions / entitlement_events）只能经 REST 维护（录入 / 核销 / 撤销 / 作废），SQL 端点禁止直写",
+      );
     }
 
     // H1：词形不是 SELECT/WITH/VALUES 的 SQL 先过写门再 prepare——
@@ -162,6 +188,13 @@ export function agentRoutes(app: FastifyInstance, opts: AgentRoutesOptions): voi
     // 上面的前置写门只挡了非查询词形，这里仍要完整校验 scope + 角色。
     if (!canWriteSql(req.tokenScope, req.user!.systemRole)) {
       throw forbidden("仅管理员与运营可执行写 SQL");
+    }
+    // 词形像查询但 readonly=false（如 WITH ... DELETE FROM customer_entitlements）会落到这里：
+    // 它通过了上面的「非只读词形」判定，故在写分支再补一次绊线。
+    if (touchesProtectedWriteTable(sql)) {
+      throw forbidden(
+        "权益台账（customer_entitlements / entitlement_redemptions / entitlement_events）只能经 REST 维护（录入 / 核销 / 撤销 / 作废），SQL 端点禁止直写",
+      );
     }
     try {
       const info = sqlite.transaction(() => stmt.run())();

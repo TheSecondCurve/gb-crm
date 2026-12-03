@@ -1,16 +1,19 @@
 ---
 name: gb-crm
-version: 0.18.0
+version: 0.20.1
 description: >
   女商 私域运营管理端（gb-crm）本机 HTTP 客户端。用 ~/.gb-crm/credentials.json 的 PAT
-  通过单一 SQL 端点查询或维护客户、渠道、产品、团队成员、成交记录、交付管理与资料。
-  当用户提到 CRM 查找（查客户/名单/资料/语料）、CRM 更新（增改删客户/渠道/产品/成交/交付/
+  通过单一 SQL 端点或 REST 查询/维护客户、内部身份（私董/小私董/女商私董/创始私董/年度幕僚，在期与历史）、
+  客户权益（已购未交付的次数型权益：查待核销 / 登记 / 核销 / 撤销，见「客户权益」节）、
+  渠道、产品、团队成员、成交记录、交付管理与资料。
+  当用户提到 CRM 查找（查客户/名单/私董名单/在期私董/历史私董/某行业或某类型的私董（如「教育类型的私董有哪些」，走 members + q 沾边匹配）/资料/语料/待核销权益）、CRM 更新（增改删客户/渠道/产品/成交/交付/
   资料/维护记录）、客户跟进、新增客户维护（给客户记一条维护记录/状态变化/线索/备注）、
-  客户咨询了什么产品/对什么感兴趣（要落成客户线索记录）、复杂资料整理入库（把一坨资料/
+  客户咨询了什么产品/对什么感兴趣（要落成客户线索记录）、录入成交（要同步登记权益）、核销权益、
+  复杂资料整理入库（把一坨资料/
   录音稿/聊天记录/咨询记录拆解成客户+跟进+交付+资料，见「复杂资料整理入库」节）、
   客户洞察（温度/全景/信号/需求/撮合，走 insights 端点）、素材库（上传/搜索/下载图片等
   文件素材，文件夹+标签归档，AI 自动识别描述与标签，见「素材库」节）这类对系统的增删改查操作，
-  或提到 CRM、客户名单、渠道资产、产品目录、团队成员、成交、交付、资料、语料、素材库、找图、gb-crm、
+  或提到 CRM、客户名单、私董、小私董、女商私董、创始私董、年度幕僚、内部身份、权益、待核销、未交付、核销、渠道资产、产品目录、团队成员、成交、交付、资料、语料、素材库、找图、gb-crm、
   女商私域运营管理端，或要查/改客户时使用。
   Use when the user runs /gb-crm.
 metadata:
@@ -85,12 +88,13 @@ curl -fsSL http://<crm-host>/agent/login.sh | sh
 
 1. 先 `me`，记下自己的 `id` 与 `systemRole`。**`systemRole` 是 `intern`（实习生）时，全部操作按下面「实习生令牌」一节执行。**
 2. **「我的」= 等值过滤，不是权限收紧**（助理/运营本身就能读全量，这一步只是按当前账号收敛查询范围）：用户说「我的客户 / 我的成交 / 我负责的 / 我名下的」→ 必须在 SQL 里写 `WHERE owner_id = <自己的 user id>`——这个 id 就是规则 1 里 `me` 拿到的 `id`（`customers.owner_id`、`deals.owner_id` 同理）。用户说「所有客户 / 全部客户 / 客户名单 / 全量」→ **不要**加 owner 过滤，默认只 `WHERE deleted_at IS NULL`。用户说「某人的客户」（如「小王的」）→ 先按昵称查到那个人的 `id`，再用其 `owner_id` 过滤——「我的」永远只等于当前令牌账号自己。拿不准（如「闪光那边的客户」）→ 先复述「只看我名下，还是全部？」确认再查。
-3. 查数据前先看下面的表结构；**默认过滤软删**：`WHERE deleted_at IS NULL`（sessions / api_tokens / delivery_tasks / delivery_customers / delivery_material_customers / delivery_material_tags / channel_owners / customer_source_channels / customer_social_accounts / customer_tags 无此列）。
+3. 查数据前先看下面的表结构；**默认过滤软删**：`WHERE deleted_at IS NULL`（sessions / api_tokens / delivery_tasks / delivery_customers / delivery_material_customers / delivery_material_tags / channel_owners / customer_source_channels / customer_social_accounts / customer_tags / identity_rules / customer_identities / entitlement_redemptions / entitlement_events 无此列）。
 4. 写数据只在用户明确要求时做；删除前复述将删的行并得到确认。删除 = **软删**：`UPDATE ... SET deleted_at = <now>`，不要 `DELETE FROM`。用户说「整理入库 / 归档 / 更新客户」即视为对该批资料的明确写授权——同批内各写入动作直接执行，不再逐项复述确认；**删除类操作**仍须确认。
 5. 写时**手动维护** `updated_at = <当前 epoch 毫秒>`、`updated_by = <自己的 user id>`（`me` 拿到）；新建行同理补 `created_at` / `created_by`。
 6. 时间戳一律 **epoch 毫秒**（UTC）。金额 `price_cents` 是**分**，展示元；不要 `yuan * 100` 不 round 就写入。布尔 `is_package` 是 0/1。
 7. 写 SQL 绕过管理端的 PATCH 内核 / OCC / 审计，**只做简单 CRUD**，不要动 `sessions` / `api_tokens`。DDL（CREATE/ALTER/DROP）端点已直接 403，无需也不会执行。
 8. 403 不要换字段重试同一越权操作；需要写权限就让用户换 admin/operator 的 write 令牌重新签发。**例外：实习生账号的 403 多数是设计如此**（SQL 端点、客户列表、语料接口、交付/成交等）——按「实习生令牌」一节改走允许的接口或如实告知，不要让实习生去换别人的令牌。
+9. **「买了/送了但还没交付」= 客户权益**（K71，见「客户权益」节）：录入 `paid` / `gift` 成交后，含未交付服务的**同一轮**内 `grant` 登记权益（带 `dealId=`）；服务实际发生了才 `redeem` 核销。**不要**再拿 `deals.delivery_date` 是否为空表达未交付，**不要**手改 `delivery_date` 表示已交付（核销会自动回填），**不要** SQL 直写权益三表（一律 403）。
 
 ## 实习生令牌（`systemRole=intern`，K69）
 
@@ -115,7 +119,7 @@ curl -fsSL http://<crm-host>/agent/login.sh | sh
 | AI 识别重跑 | `POST /api/v1/materials/<id>/enrich` | 200（LLM 未配置 422） |
 | 删资料 / 删文件夹 | — | 403（写进报告让运营删） |
 | 找资料 / 下载 | `GET /api/v1/materials?…`、`gb-crm.py download <id>` | 200 |
-| 交付单 / 交付类型、成交、渠道、产品、成员、洞察、文案、分成、后台任务、语料同步接口 | — | 一律 403 |
+| 交付单 / 交付类型、成交、渠道、产品、成员、洞察、文案、分成、后台任务、语料同步接口、客户权益 | — | 一律 403（权益的登记 / 核销写进报告让运营处理） |
 
 **读接口有限速**（按账号计数，超了 429「请求过于频繁，请稍后再试」）：客户点查 120 次/分、客户详情 30 次/分、其它读 300 次/分。正常入库碰不到；碰到 429 就慢下来，**不要换账号、不要循环重试**。
 
@@ -123,8 +127,9 @@ curl -fsSL http://<crm-host>/agent/login.sh | sh
 
 - 第 2 步**客户落位**：用 `lookup` 代替 SQL——按线索强弱依次试 `q=<电话>`、`q=<微信号>`、`q=<昵称>`；命中规则不变（精确命中直接落位、多候选落最可能的且不新建、零候选新建）。`lookup` 只回脱敏字段，**要读完整资料（如已有标签、来历）再 `GET /customers/<id>`**。
 - 第 3 步**交付落位**：跳过，`deliveryId` 省略；资料涉及的场次 / 项目写进报告的「存疑项」，让运营补挂。
+- **权益**：实习生没有权益权限（查 / 登记 / 核销均 403）——资料里客户用掉了一次服务（咨询已做 / 活动已参加）就写进报告让运营核销，不要调 `entitlements` / `grant` / `redeem`。
 - 第 6 步**signals**：实习生没有 insights 权限，不核对也不补录，如实说明「信号由系统自动抽取」即可。
-- 报告里**多列一块「待运营处理」**：没挂上的交付单、建不了的客户标签词、要删的资料、归属与来源渠道。
+- 报告里**多列一块「待运营处理」**：没挂上的交付单、建不了的客户标签词、要删的资料、归属与来源渠道、待登记 / 核销的客户权益。
 
 ## 业务背景：助手号 → 当前管理人 → 归属销售
 
@@ -160,6 +165,100 @@ UPDATE customers SET owner_id = ?, updated_at = ?, updated_by = ? WHERE id = ?;
 
 **实习生令牌做不了本节**：没有 SQL 权限，归属人（`ownerId`）与来源渠道都改不了（403）。遇到这类请求如实说明「归属需要运营设置」，把渠道名与客户写进报告的「待运营处理」。
 
+## 内部身份 / 私董查询（K70：稳定标识 + 在期/历史，**禁止用产品名 LIKE 猜口径**）
+
+客户的体系内服务身份（会籍）与画像 `tags` 彻底隔离，落在 `identity_types` / `identity_rules` / `customer_identities` 及实时视图 `v_customer_identities` 中，由成交（`paid` + `gift` 赠单均触发，退款/软删自动收回）与交付单实时物化，并支持在业务设置中自由新增身份与族群。
+
+**预置私董族群**（`groupCode = sidong`，中文名「私董」；2026 年度有效期统一 `2026-08-01` 至 `2027-07-31`）：
+
+| 标识 `code` | 名称 | 族群 `groupCode` | 说明 |
+| --- | --- | --- | --- |
+| `sd_mini` | 小私董 | `sidong` | 2025 版 |
+| `sd_member` | 女商私董 | `sidong` | 2026 升级版 |
+| `sd_founder` | 创始私董 | `sidong` | 进阶版 |
+| `sd_advisor` | 年度幕僚 | `sidong` | 进阶版 |
+
+**快捷命令（首选，一次 HTTP 直出，口径与 Web 100% 一致）**：
+
+```bash
+# 查看全部内部身份 code、族群与在期/历史人数盘子（新建的自定义身份也在内）
+python3 "$SKILL_DIR/scripts/gb-crm.py" identities
+
+# 查所有在期私董（含女商私董 / 创始私董 / 年度幕僚 / 小私董）
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sidong
+
+# 查历史私董（曾是私董但当前无任何在期私董身份——待续费召回池，已升级在期者自动排除）
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sidong status=expired
+
+# 查全部私董（含在期与历史）
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sidong status=all
+
+# 查细分身份：在期创始私董 / 在期年度幕僚 / 历史小私董
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sd_founder
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sd_advisor
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sd_mini status=expired
+
+# 叠加搜索/归属人：上海的在期私董
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sidong q=上海
+
+# 按行业 / 关键词找私董：「教育类型的私董有哪些」→ 把关键词交给 q（沾边即可）
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sidong q=教育             # 在期私董里行业 / 职位 / 标签词 / 来历 / 备注带「教育」的
+python3 "$SKILL_DIR/scripts/gb-crm.py" members sidong q=教培 status=all  # 近义词各跑一次，合并去重后再回答
+```
+
+- **`q` 是子串模糊搜索，沾边即可**：命中 昵称 / 真实姓名 / 手机 / 微信 / 城市 / **行业** / **职位** / **标签词** / 来历 / 备注 任一字段；多个词用空格分开 = 每个词都要沾边（字段可以不同）。行业是自由文本、**不做标准化**——用户说「教育 / 教培 / 留学 / 大健康 / 跨境电商……」这类行业或类型词时：从原话里提炼 1–2 个关键词交给 `q`，**不要**自己写 `industry LIKE`、也**不要**试图穷举分类；近义词（教育 / 教培 / 培训 / 留学）各跑一次 `members`，按客户 id 合并去重。拿到名单后逐条看 `industry` / `tags` 判断是否真沾边，回答时写明口径（按哪个词命中）。行业为空的客户只能靠标签或来历命中，名单可能不全——如实说明，不要替用户补全。
+- **`members` 默认把名单拉全**（自动翻页，上限 1000 条；stderr 出现「名单未拉全」就加条件收敛）；只看某一页加 `page=N`。
+- **过滤只用文档里有的参数**：`GET /customers` 不认识的 query 会被**静默忽略**（如 `industry=教育` 会返回全量而不是报错），所以按行业筛一律走 `q`；`members` 会直接拒掉不认识的参数。
+
+- **复杂统计走只读视图 `v_customer_identities`**（不需要多表 JOIN `deals`/`products`/`deliveries`）：
+  ```sql
+  SELECT c.id, c.nickname, c.city, vi.identity_code, vi.identity_name, vi.status, vi.ends_at
+  FROM customers c
+  JOIN v_customer_identities vi ON vi.customer_id = c.id
+  WHERE c.deleted_at IS NULL AND vi.group_code = 'sidong' AND vi.status = 'active'
+  ORDER BY vi.tier DESC, c.updated_at DESC
+  ```
+- **人工授予 / 延期 / 置历史**（write PAT + admin/operator）：`PUT /api/v1/customers/<id>/identities --json '{"identityTypeId":2,"endsAt":1817049599999,"note":"特批"}'`；改完自动归属规则后可用 `POST /api/v1/identities/recompute` 重算存量。
+- **触发与禁忌**：用户问「私董名单 / 在期私董 / 往期私董 / 小私董 / 女商私董 / 创始私董 / 年度幕僚 / 谁没续费」→ 走本节命令或 `v_customer_identities`，**禁止**手写 `products.name LIKE '%私董%'` 拼口径。
+
+## 客户权益（K71：已购未交付的次数型权益——**查 / 登记 / 核销 / 撤销只走本节，禁止 SQL 直写权益表**）
+
+「客户买了或被赠了、但还没交付的服务」（1v1 咨询次数、下午茶名额、圈子席位、私董年度权益……）统一记为**按次数计量**的权益：`customer_entitlements`（台账）/ `entitlement_redemptions`（核销流水）/ `entitlement_events`（操作留痕，只追加）/ 实时视图 `v_customer_entitlements`。**不要再靠 `deals.delivery_date IS NULL` 表达「未交付」**——那只是成交上的一个日期，记不了多次权益、核销凭据与撤销。
+
+| 概念 | 说明 |
+| --- | --- |
+| `totalCount` / `usedCount` / `remainingCount` | 总次数 / 已核销 / 剩余（`remaining = MAX(0, total - used)`） |
+| `status`（实时推导） | `active` 待核销 / `exhausted` 已用完 / `expired` 已过期 / `voided` 已作废；优先级 voided > expired > exhausted > active |
+| `source` | `deal` 成交转入（带 `dealId`）/ `manual` 手工录入 |
+| `expiresAt` | 有效期至（epoch 毫秒，NULL = 长期）；**含当天**，存当天 23:59:59.999（北京时间） |
+| `dealId` / `productId` / `deliveryTypeId` | 来源成交 / 产品 / 交付类型（可空；`dealId` 必须属于该客户） |
+
+**快捷命令（首选；写需 write PAT + admin/operator，assistant 只读，实习生无权限 403）**：
+
+```bash
+# 查待核销权益（默认 status=active；status=all 查全部）
+python3 "$SKILL_DIR/scripts/gb-crm.py" entitlements
+
+# 30 天内到期的私董权益；查某客户全部权益
+python3 "$SKILL_DIR/scripts/gb-crm.py" entitlements identityGroup=sidong expiringDays=30
+python3 "$SKILL_DIR/scripts/gb-crm.py" entitlements customerId=101 status=all
+
+# 登记：3 次 1v1 咨询，有效期至 2027-07-31（含当天），关联成交 #7（录入成交后 / 存量补录）
+python3 "$SKILL_DIR/scripts/gb-crm.py" grant 101 title="1v1 商业咨询" count=3 expires=2027-07-31 dealId=7
+
+# 核销 1 次：2026-12-01 做了第一次咨询，关联交付单 #12（自动把成交 #7 的 delivery_date 回填为 2026-12-01）
+python3 "$SKILL_DIR/scripts/gb-crm.py" redeem <entitlementId> date=2026-12-01 deliveryId=12 note="第一次咨询"
+
+# 核销错了：按核销流水 id 撤销，次数退回余额
+python3 "$SKILL_DIR/scripts/gb-crm.py" revoke <redemptionId> reason="误操作"
+```
+
+- **其余端点**（通用 HTTP）：操作记录 `GET /api/v1/entitlements/events`（`customerId=` / `entitlementId=` / `eventType=` / `createdById=` / `startDate=`+`endDate=`，时间戳 epoch 毫秒）；单条详情含全部核销流水 `GET /api/v1/entitlements/<id>`（`redemptions[].id` 就是 `revoke` 要的流水 id）；统计 `GET /api/v1/entitlements/summary`；调整 `PATCH /api/v1/entitlements/<id> --json '{"totalCount":5,"updatedAt":<ms>}'`（先 GET 拿 `updatedAt`；总次数不得小于已核销次数）；作废 `POST /api/v1/entitlements/<id>/void --json '{"reason":"客户退款"}'`（原因必填）。只读直查：`SELECT * FROM v_customer_entitlements WHERE status = 'active'`。
+- **日期**：命令里的 `expires=` / `date=` 写 `YYYY-MM-DD` 即可，脚本按北京时间换算，不要自己乘 86400 拼 epoch；`expires` 含当天。
+- **录入成交必登记权益**：新建 `paid` / `gift` 成交（`POST /api/v1/deals`）后，只要这笔成交含尚未交付的服务，**同一轮**内 `grant <customerId> title="<服务名>" dealId=<新成交 id>`（多次服务带 `count=`；年度 / 固定周期的带 `expires=`，如私董 2026 年度 = `expires=2027-07-31`）。登记前先 `entitlements customerId=<id> dealId=<dealId>` 看一眼，已有就不重复。assistant 无权益写权限：录完成交后在汇报里提醒运营登记。
+- **交付发生才核销**：咨询做完了、活动参加过了、场次资料入库了 → `redeem`（带 `date=` 与 `deliveryId=`）；只是约了时间 / 表了意向 → 不核销。核销会**自动回填**关联成交的 `delivery_date`（取最早一次有效核销的日期；人工填过的值不会被覆盖，撤销核销时若仍是自动值会清回 NULL）。
+- **禁忌**：SQL 端点对 `customer_entitlements` / `entitlement_redemptions` / `entitlement_events` **只读**——`INSERT/UPDATE/DELETE` 一律 403（绕过留痕），读（含 `v_customer_entitlements`）放行；不要手改 `deals.delivery_date` 表示已交付；剩余次数 / 状态以 `entitlements` 命令或视图为准，不要自己从 `deals` 推。
+
 ## 客户洞察（K62：口径即 API，**必须走端点，禁止手写 SQL 重算**）
 
 客户温度、客户全景、信号（growth/risk/intent/interest_hint/need/supply/lifecycle/sentiment 八类）这类洞察问题的**口径只活在服务端**——agent 与 Web 驾驶舱必须同口径，自己拿 SQL 重算温度必然漂移。统一走通用 HTTP（`insights` 资源，admin/operator + read PAT）：
@@ -171,7 +270,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" GET "/api/v1/insights/signals?type=need&a
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET "/api/v1/insights/topics"
 ```
 
-- **透视台** `pivot`：`x`/`y` 任选两轴（stageTag/identityTag/interestTag/city/region/customerType/channel/owner/temperatureBand/valueBand/ladder/signal），`window` 30/90/180/365，`ownerId` 过滤「我名下」。响应用**中文桶名**（行=`y`、列=`x`），每格带 `customerIds`+`sample` 客户名——直接把人名报给用户，不要甩矩阵 JSON。
+- **透视台** `pivot`：`x`/`y` 任选两轴（stageTag/identityTag/interestTag/identityGroup/identity/city/region/customerType/channel/owner/temperatureBand/valueBand/ladder/signal），`window` 30/90/180/365，`ownerId` 过滤「我名下」。响应用**中文桶名**（行=`y`、列=`x`），每格带 `customerIds`+`sample` 客户名——直接把人名报给用户，不要甩矩阵 JSON。
 - **深潜** `depth`：单客户温度（0-100，21 天半衰期事件衰减模型）、180 天走势、已付款累计、产品阶梯、信号时间线。用户问「王总最近怎么样/什么状态」→ 先查到客户 id 再调这个。
 - **口径自描述**：`pivot`/`depth` 响应的 `meta.calibre` 带全部口径常量（温度权重表、TTL、撮合加成）。解释「为什么说她是沉睡/活跃」时引用 calibre 数字，不要自行编公式。
 - **信号写入口**（write PAT + admin/operator）：`POST /api/v1/insights/signals`（人工补录，`topic` 词表没有会自动建词）；`POST /api/v1/insights/signals/<id>/reject`（看到错的随手否决）。**信号生成是自动的**：维护记录、文本类资料（transcript/text）、客户来历/备注经 REST 落库 → 系统即时入队抽取（LLM 未配置静默跳过）；SQL 直写不走钩子，靠管理员配的夜间扫尾 cron 兜底——所以整理资料请走 REST（见「复杂资料整理入库」节）。
@@ -242,12 +341,12 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" download <资料id> [输出路径]   # �
    - 多个候选分不清 → 落到**最可能**的那个（优先级：phone > wechat > nickname 精确 > LIKE），报告列出其余候选；**不新建**（防重复客户）；
    - 零候选 → 直接 `POST /api/v1/customers` 新建（nickname 必填，来历写进 `originStory`；assistant / 实习生也可新建（K69），但**都不要带 `ownerId`**，带了 403）。
    要更新字段先 `GET /customers/:id` 拿 `updatedAt` 再 `PATCH`（409 就重读重试一次）。
-3. **交付落位**（仅当资料属于某个场次/项目；**实习生跳过本步、`deliveryId` 省略**）：按语义找交付类型（`GET /delivery-types`，咨询/活动/圈子/其他），缺则 `POST /delivery-types {"name":…, "kind":…}`；再 `POST /deliveries {"deliveryTypeId":…, "name":…, "startsAt"?…, "endsAt"?…, "customerIds":[…]}`。
+3. **交付落位**（仅当资料属于某个场次/项目；**实习生跳过本步、`deliveryId` 省略**）：按语义找交付类型（`GET /delivery-types`，咨询/活动/圈子/其他），缺则 `POST /delivery-types {"name":…, "kind":…}`；再 `POST /deliveries {"deliveryTypeId":…, "name":…, "startsAt"?…, "endsAt"?…, "customerIds":[…]}`。交付单落好后**顺手核销权益**（admin/operator，见「客户权益」节；实习生写进报告）：本场服务确已发生（有现场录音 / 签到 / 作品产出）→ `entitlements customerId=<id>` 查该客户待核销权益，有对得上的就 `redeem <entitlementId> deliveryId=<本场交付单 id> date=<场次日期>`；只是约了时间 / 表了意向 → **不核销**，在报告里列出该客户的待核销权益。
 4. **资料落库**：`transcript`/`text` → `POST /api/v1/materials {"kind","title","content","deliveryId"?,"customerIds":[…]}`（content 全文可上万字）；`audio`/`video`/`link` → 带 `url`；本地文件 → `upload` 子命令（<32MB，支持 `deliveryId=`/`customerIds=`）。
 5. **跟进记录**（基础信息层，**每个沟通事件一条**）：`POST /api/v1/customers/:id/records {"kind","happenedAt","content"}`——咨询产品/表意向 → `lead`（content 写明产品名，规则见「客户维护记录」节）；沟通触点 → `follow_up`；状态变化 → `status_change`；历史时间用 `happenedAt` 补录（epoch ms，「上周三」先换算）。
 6. **signals：不要手工造**。记录、资料、来历/备注经 REST 落库后系统**自动触发抽取**（LLM 已配置时即时入队，串行执行几分钟内完成；未配置则如实告知信号暂不会生成）。agent 只做两件事：落库后可 `GET /insights/signals?customerId=…` 核对（抽取完成前为空属正常，不要谎报）；对资料里明确、抽取可能漏掉的关键事实，用 `POST /api/v1/insights/signals` 人工补录（type/topic/content/sourceAt）。**实习生没有 insights 权限：这两件事都跳过**，如实说明信号由系统自动抽取。
 7. **收尾汇报（总体入库报告）**：全部写完后一次性输出，分四块——
-   - **入库情况**：新建/更新了哪些客户（带 id 和名字）、交付单（新建/挂了哪张）、资料条数与类型、跟进记录条数；
+   - **入库情况**：新建/更新了哪些客户（带 id 和名字）、交付单（新建/挂了哪张）、资料条数与类型、跟进记录条数、核销的权益（客户、权益名、次数）；
    - **标签情况**：每份资料的标签及来源（用户给的 ∪ 你判断的）、新建了哪些标签词、素材 `aiStatus`（pending/skipped）；
    - **信号预告**：哪些信号即将自动抽取出现（LLM 已配置时几分钟内）；
    - **存疑项**：落位存疑的客户（其余候选还有谁）、时间按推测补的事件、没有十足把握的字段——**照写不拦**，此处列出现状与改法建议。
@@ -387,7 +486,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" download <资料id> [输出路径]   # �
 | stage | TEXT NOT NULL | 默认 `gift`，枚举见下 |
 | order_no | TEXT | 订单号 |
 | payment_remark | TEXT | 支付信息备注 |
-| delivery_date | INTEGER | 交付日期，epoch 毫秒，可空 |
+| delivery_date | INTEGER | 交付日期，epoch 毫秒，可空；K71 起由关联权益的核销自动回填（人工值不覆盖）——不要再手填，改用 `redeem` |
 | created_at | INTEGER NOT NULL | 同上（软删） |
 | updated_at | INTEGER NOT NULL | 同上（软删） |
 | created_by | INTEGER | 同上（软删） |
@@ -523,6 +622,169 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" download <资料id> [输出路径]   # �
 | created_by | INTEGER | — |
 | updated_by | INTEGER | — |
 <!-- /SCHEMA:delivery_tasks -->
+
+### 内部身份（K70）
+
+<!-- SCHEMA:identity_types -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER PK | — |
+| code | TEXT NOT NULL | 稳定英文查询标识（live 唯一，创建后不可改，如 `sd_mini`/`sd_member`/`sd_founder`/`sd_advisor`） |
+| name | TEXT NOT NULL | 展示名（live 唯一，如小私董/女商私董/创始私董/年度幕僚） |
+| group_code | TEXT NOT NULL | 所属族群标识（如 `sidong`） |
+| group_name | TEXT NOT NULL | 所属族群中文名（如「私董」） |
+| tier | INTEGER NOT NULL | 层级排序（越大越靠前） |
+| enabled | INTEGER NOT NULL | 0/1 |
+| created_at | INTEGER NOT NULL | — |
+| updated_at | INTEGER NOT NULL | — |
+| created_by | INTEGER | — |
+| updated_by | INTEGER | — |
+| deleted_at | INTEGER | 软删 |
+<!-- /SCHEMA:identity_types -->
+
+<!-- SCHEMA:identity_rules -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER PK | — |
+| identity_type_id | INTEGER NOT NULL | → identity_types.id |
+| target_type | TEXT NOT NULL | `product` 产品成交 / `delivery_type` 交付类型 |
+| target_id | INTEGER NOT NULL | 产品或交付类型 id |
+| include_gift | INTEGER NOT NULL | 1=paid+gift 均触发，0=仅 paid |
+| validity_mode | TEXT NOT NULL | `fixed` 固定周期 / `delivery` 跟随交付单 / `rolling` 按月顺延 / `permanent` 长期 |
+| starts_at | INTEGER | 固定周期生效时间（epoch ms） |
+| ends_at | INTEGER | 固定周期截止时间（epoch ms） |
+| duration_months | INTEGER | rolling 模式有效月数 |
+| enabled | INTEGER NOT NULL | 0/1 |
+| created_at | INTEGER NOT NULL | — |
+| updated_at | INTEGER NOT NULL | — |
+| created_by | INTEGER | — |
+| updated_by | INTEGER | — |
+<!-- /SCHEMA:identity_rules -->
+
+<!-- SCHEMA:customer_identities -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER PK | — |
+| customer_id | INTEGER NOT NULL | → customers.id |
+| identity_type_id | INTEGER NOT NULL | → identity_types.id |
+| starts_at | INTEGER | 生效时间（epoch ms） |
+| ends_at | INTEGER | 截止时间（epoch ms，NULL=长期在期） |
+| source | TEXT NOT NULL | `auto` 规则自动同步 / `manual` 人工授予（不被重算冲掉） |
+| manual_status | TEXT | 可空 `active`/`expired` 人工强制覆写 |
+| evidence_json | TEXT | 自动来源溯源 JSON（dealIds/deliveryIds） |
+| note | TEXT | 备注 |
+| created_at | INTEGER NOT NULL | — |
+| updated_at | INTEGER NOT NULL | — |
+| created_by | INTEGER | — |
+| updated_by | INTEGER | — |
+<!-- /SCHEMA:customer_identities -->
+
+只读视图 `v_customer_identities`（实时按 `manual_status` 或 `ends_at IS NULL OR ends_at >= unixepoch()*1000` 推导 `status` = `'active' | 'expired'`，已过滤软删客户与软删身份定义）：
+
+<!-- SCHEMA:v_customer_identities -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER | customer_identities.id |
+| customer_id | INTEGER | 客户 id |
+| identity_type_id | INTEGER | 身份定义 id |
+| identity_code | TEXT | 稳定查询标识（如 `sd_member`） |
+| identity_name | TEXT | 展示名（如「女商私董」） |
+| group_code | TEXT | 族群标识（如 `sidong`） |
+| group_name | TEXT | 族群名（如「私董」） |
+| tier | INTEGER | 层级排序 |
+| starts_at | INTEGER | 生效时间 |
+| ends_at | INTEGER | 截止时间（NULL=长期） |
+| source | TEXT | `auto` / `manual` |
+| manual_status | TEXT | 人工覆写状态（可空） |
+| status |  | 实时状态：`active`（在期）/ `expired`（历史） |
+| evidence_json | TEXT | 溯源 JSON |
+| note | TEXT | 备注 |
+| updated_at | INTEGER | — |
+<!-- /SCHEMA:v_customer_identities -->
+
+### 客户权益（K71）
+
+客户已购 / 获赠但尚未交付的服务按**次数**记为权益（`customer_entitlements`），每次核销一行流水（`entitlement_redemptions`，撤销只打标不删行），录入 / 调整 / 核销 / 撤销 / 作废 / 删除全部只追加写入留痕表（`entitlement_events`）。状态实时推导（`voided` > `expired` > `exhausted` > `active`），不落列。**写入只走 REST / `grant` / `redeem` / `revoke`**——SQL 端点对这三张表只读（写一律 403）。
+
+<!-- SCHEMA:customer_entitlements -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER PK | — |
+| customer_id | INTEGER NOT NULL | → customers.id |
+| title | TEXT NOT NULL | 权益名（如「1v1 商业咨询」） |
+| total_count | INTEGER NOT NULL | 总次数（≥1） |
+| used_count | INTEGER NOT NULL | 已核销次数（≤ total_count，事务内维护） |
+| source | TEXT NOT NULL | `deal` 成交转入（有 deal_id）/ `manual` 手工录入 |
+| deal_id | INTEGER | 来源成交 → deals.id（可空；核销后自动回填该成交的 delivery_date） |
+| product_id | INTEGER | → products.id（可空） |
+| delivery_type_id | INTEGER | → delivery_types.id（可空） |
+| expires_at | INTEGER | 有效期至，epoch 毫秒（含当天，存 23:59:59.999）；NULL = 长期 |
+| voided_at | INTEGER | 作废时间（epoch 毫秒）；NULL = 未作废 |
+| void_reason | TEXT | 作废原因 |
+| delivery_date_synced | INTEGER NOT NULL | 1 = 本权益已自动回填成交 delivery_date |
+| delivery_date_synced_value | INTEGER | 自动回填到成交 delivery_date 的值快照（防覆盖人工值、支持撤销回滚） |
+| note | TEXT | 备注 |
+| created_at | INTEGER NOT NULL | — |
+| updated_at | INTEGER NOT NULL | — |
+| created_by | INTEGER | — |
+| updated_by | INTEGER | — |
+| deleted_at | INTEGER | 软删（操作记录仍保留） |
+<!-- /SCHEMA:customer_entitlements -->
+
+<!-- SCHEMA:entitlement_redemptions -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER PK | 核销流水 id（`revoke` 用它） |
+| entitlement_id | INTEGER NOT NULL | → customer_entitlements.id |
+| quantity | INTEGER NOT NULL | 本次核销次数（≥1） |
+| redeemed_at | INTEGER NOT NULL | 实际使用日期，epoch 毫秒（可补录历史） |
+| delivery_id | INTEGER | 关联交付单 → deliveries.id（可空） |
+| note | TEXT | 备注 |
+| revoked_at | INTEGER | 撤销时间（epoch 毫秒）；NULL = 有效 |
+| revoked_by | INTEGER | 撤销人 → users.id |
+| revoke_reason | TEXT | 撤销原因（必填） |
+| created_at | INTEGER NOT NULL | — |
+| created_by | INTEGER | — |
+<!-- /SCHEMA:entitlement_redemptions -->
+
+<!-- SCHEMA:entitlement_events -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER PK | — |
+| entitlement_id | INTEGER NOT NULL | → customer_entitlements.id |
+| customer_id | INTEGER NOT NULL | → customers.id |
+| entitlement_title | TEXT NOT NULL | 当时权益名快照 |
+| event_type | TEXT NOT NULL | `create` 录入 / `update` 调整 / `redeem` 核销 / `revoke` 撤销核销 / `void` 作废 / `delete` 删除 |
+| data_json | TEXT | 事件详情 JSON（update 带 changes 前后值；redeem 带 redemptionId） |
+| created_at | INTEGER NOT NULL | — |
+| created_by | INTEGER | — |
+<!-- /SCHEMA:entitlement_events -->
+
+只读视图 `v_customer_entitlements`（实时推导 `remaining_count` 与 `status`，已过滤软删客户与软删权益）：
+
+<!-- SCHEMA:v_customer_entitlements -->
+| 列 | 类型 | 含义 |
+| --- | --- | --- |
+| id | INTEGER | customer_entitlements.id |
+| customer_id | INTEGER | 客户 id |
+| customer_nickname | TEXT | 客户昵称 |
+| title | TEXT | 权益名 |
+| total_count | INTEGER | 总次数 |
+| used_count | INTEGER | 已核销次数 |
+| remaining_count |  | 剩余次数 = MAX(0, total - used) |
+| status |  | `active` 待核销 / `exhausted` 已用完 / `expired` 已过期 / `voided` 已作废 |
+| source | TEXT | `deal` / `manual` |
+| deal_id | INTEGER | 来源成交 |
+| product_id | INTEGER | 产品 |
+| delivery_type_id | INTEGER | 交付类型 |
+| expires_at | INTEGER | 有效期至（NULL = 长期） |
+| voided_at | INTEGER | 作废时间 |
+| void_reason | TEXT | 作废原因 |
+| note | TEXT | 备注 |
+| created_at | INTEGER | — |
+| updated_at | INTEGER | — |
+| created_by | INTEGER | — |
+<!-- /SCHEMA:v_customer_entitlements -->
 
 ### 资料（K54/K58）
 
@@ -779,7 +1041,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers/11/tags/generate
 | scope | TEXT NOT NULL | — |
 | name | TEXT | — |
 | created_at | INTEGER NOT NULL | — |
-| expires_at | INTEGER NOT NULL | — |
+| expires_at | INTEGER | 过期时间，epoch 毫秒；NULL = 永不过期（corpus 档，K68） |
 | last_used_at | INTEGER | — |
 | revoked_at | INTEGER | — |
 | revoked_by | INTEGER | — |
@@ -800,6 +1062,7 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers/11/tags/generate
 - product_type：`c_consulting` C端咨询 / `b_consulting` B端咨询 / `ad_coop` 广告合作 / `content_coop` 内容合作 / `knowledge` 知识付费 / `circle_sub` 圈子订阅 / `campaign` 运营活动 / `team_delivery` 团队交付
 - product status：`on_sale` 在售 / `off_sale` 停售 / `in_dev` 开发中
 - deal stage：`gift` 赠送 / `paid` 已付款 / `refunded` 退款 / `closed` 已关闭
+- entitlement（K71）status：`active` 待核销 / `exhausted` 已用完 / `expired` 已过期 / `voided` 已作废；source：`deal` 成交转入 / `manual` 手工录入；event type：`create` 录入权益 / `update` 调整权益 / `redeem` 核销权益 / `revoke` 撤销核销 / `void` 作废权益 / `delete` 删除权益
 - deliverable dimension：`project` 项目 / `customer` 客户
 - delivery_type kind：`consulting` 咨询类 / `activity` 活动类 / `circle` 圈子类 / `other` 其他类；status：`active` 有效 / `inactive` 失效
 - material kind（K54/K57）：`transcript` 录音文字稿 / `text` 文本资料 / `audio` 音频 / `video` 视频 / `link` 其他链接 / `file` 对象存储
@@ -818,4 +1081,6 @@ python3 "$SKILL_DIR/scripts/gb-crm.py" DELETE /api/v1/auth/tokens/3
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers q=闪光 pageSize=50
 python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers/lookup q=闪光          # 实习生：点查（≥2 字、≤10 条、联系方式脱敏）
 python3 "$SKILL_DIR/scripts/gb-crm.py" POST /api/v1/customers --json '{"nickname":"闪光姐","originStory":"下午茶经人介绍"}'
+python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/entitlements/events customerId=101     # 客户权益操作记录
+python3 "$SKILL_DIR/scripts/gb-crm.py" GET /api/v1/customers/101/entitlements             # 单客户权益 + 核销流水
 ```

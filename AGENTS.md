@@ -46,6 +46,8 @@ gb-crm/
 - `deal-commissions` + `payout-batches`（K56 v2/K59）成交分成三级模型（税后基数→总比例→内部分配）+ payout + 结算批次；每人每期金额**不物化**，shared `splitPayoutAmount` 推导
 - `copywriting`（K60）文案工作台：`copy_templates` 模板词表（六维度，live 唯一 `(dimension,name)`，admin/operator 写、assistant 只读；`0031_copy_templates_seed.sql` 种 21 条六维度模板——数字不写死/没把握标「待核」，表空才插不覆盖 UI 维护）+ `copy_items` 已存文案（title 必填、LLM 生成预填）；generate（→`{title,content}`）/ review（逆向检查：第二轮 LLM 审修，修订稿为产出）/ audit 三个 LLM 端点只收最终文本快照、不解析模板 id；system prompt 统一走 `system_configs` code='copywritingPrompts'（内置默认 prompts.ts 不可修改，请求 `systemPrompt`/`reviewPrompt` 可单次覆盖）；LLM 选取 = `copywritingLlm` 完整优先、否则回退 code='llm'，都未配置 422
 - `workbench`（K61）工作台快照分发（gb-content → 成员机，授权复用 K35 PAT）：发布仅 admin——multipart `git archive` tar.gz → 零依赖手写 tar 读取器 `tar.ts`（ustar/pax、拒链接与 zip-slip/控制字符、条目/总量/路径三重上限）→ 文件按内容寻址存 workbenchS3 桶 `{prefix}workbench/objects/<sha256>`（先 ListObjects 去重只 PUT 新对象）→ `workbench_versions` 不可变版本行（manifest_json，滚动留 10 份硬删 + 孤儿对象尽力 GC）；读取任意已认证身份（read PAT 即可）：`GET /workbench/versions(/latest/:id)`、`manifest.tsv`（脚本友好 TSV）、`objects/:sha`（CRM 代理 S3 回包，ETag=sha256）；安装器 `GET /agent/workbench/install.sh` + `/agent/workbench/install.ps1`（Windows PowerShell 版，纯 ASCII 模板，同 skill 安装器双脚本模式）公开下发（凭证复用 `~/.gb-crm/credentials.json`，装到 `~/闪光团队工作台`）；客户端 sync/publish 脚本在 gb-content 仓库；前端系统设置 tab「工作台分发」（admin）
+- `identities`（K70）客户内部身份（会籍），与画像 `tags` 隔离：`identity_types`（稳定 `code` 创建后不可改 + 族群 `group_code`，预置私董 `sidong` 四档 sd_mini/sd_member/sd_founder/sd_advisor，admin 可自由新增）/ `identity_rules`（产品或交付类型 → 身份，`include_gift` 默认 1，`fixed`/`delivery`/`rolling`/`permanent` 四种有效期）/ `customer_identities`（按 `(customer_id, identity_type_id)` 物化，`auto` 规则同步 / `manual` 人工授予不被重算冲掉）+ 实时视图 `v_customer_identities`（`status` active|expired 按 EndsAt 推导）；`deals` / `deliveries` 的 service 写路径在事务内调 `sync.ts` 的 `recomputeCustomerIdentities` 重算受影响客户，`POST /identities/recompute` 全量重算；在期/历史口径：族群 `active` = 组内至少一档在期、`expired` = 有记录但当前无任何在期同组身份（待续费召回）；**身份筛选 SQL 只有一份** `repo.ts` 的 `buildCustomerIdentityFilterSql`，customers 列表/导出、洞察透视、权益列表全部复用
+- `entitlements`（K71）客户权益台账（已购未交付按**次数**计量）：`customer_entitlements`（软删；`status` active|exhausted|expired|voided 实时推导 voided > expired > exhausted > active，**不落列**）/ `entitlement_redemptions`（核销流水，撤销只打 `revoked_at` 不删行）/ `entitlement_events`（录入/调整/核销/撤销/作废/删除全量留痕，只追加）+ 视图 `v_customer_entitlements`；仅 `active` 可核销且 `quantity ≤ remaining`（否则 409），`deliveryId` 须包含该客户（422）；核销/撤销/作废/删除后 `reconcileDealDeliveryDate` 协调关联成交 `delivery_date`（成交为 NULL 或仍等于本权益的自动回填快照才写/清，人工值永不碰）；`GET/POST /entitlements/convert` 把历史 `stage IN (paid,gift) AND delivery_date IS NULL` 成交幂等转入（无自动发券规则——由 Skill 提示词约束录入成交时 `grant`）；**SQL 端点对三张权益表只读**（写 403，`agent/routes.ts` 绊线在 prepare 之前判，绕过留痕一律拒绝）；`expiresAt` 含当天——写入方存当天最后一毫秒（Web `dateToEpochMsEndOfDay` / skill `expires=YYYY-MM-DD` 自动换算）
 
 公共能力：
 
@@ -57,7 +59,7 @@ gb-crm/
 
 ### Web
 
-- 路由：`/login` `/my/customers` `/my/deals` `/customers` `/customers/:id`（总览）`/channels` `/products` `/deals` `/deals/commissions` `/deals/payout-batches(/:id)` `/deliveries` `/deliveries/:id`（含 `/circle` `/gantt` `/matrix`）`/delivery-types` `/materials` `/materials/:id/edit`（文本类全文）`/library`（K63 素材库：文件夹树 + 相册 + 多文件上传 + 批量归档/打标签 + AI 识别状态与重跑）`/copywriting`（文案工作台：生成与审计（六维度纵向整行平铺 + 自动逆向检查开关 + 结果区标题/正文可编辑行内保存）/已保存文案/模板管理/提示词配置 admin——三类 system prompt 覆盖值 + 文案专用 LLM（测试连接 + 保存，留空回退系统 LLM））`/users` `/settings`（tab：LLM/角色权限/远程备份/资料存储/工作台分发/后台任务/定时任务）`/tokens`（授权管理，admin）`/business-settings`（默认页）
+- 路由：`/login` `/my/customers` `/my/deals` `/customers` `/customers/:id`（总览）`/channels` `/products` `/deals` `/deals/commissions` `/deals/payout-batches(/:id)` `/deliveries` `/deliveries/:id`（含 `/circle` `/gantt` `/matrix`）`/delivery-types` `/materials` `/materials/:id/edit`（文本类全文）`/library`（K63 素材库：文件夹树 + 相册 + 多文件上传 + 批量归档/打标签 + AI 识别状态与重跑）`/copywriting`（文案工作台：生成与审计（六维度纵向整行平铺 + 自动逆向检查开关 + 结果区标题/正文可编辑行内保存）/已保存文案/模板管理/提示词配置 admin——三类 system prompt 覆盖值 + 文案专用 LLM（测试连接 + 保存，留空回退系统 LLM））`/users` `/settings`（tab：LLM/角色权限/远程备份/资料存储/工作台分发/后台任务/定时任务）`/tokens`（授权管理，admin）`/business-settings`（默认页；K70 起含内部身份与归属规则维护）`/entitlements`（K71 客户权益：权益台账 + 操作记录双 tab，统计卡 / 筛选 / 新增 / 核销 / 调整 / 作废 / 删除 / 存量成交转入；客户总览页权益卡、交付详情页「顺手核销」卡）
 - 页面权限唯一由 `packages/shared/src/pages.ts` 的 `PAGE_REGISTRY` + `/auth/me.pages` 驱动（安全层 can() ∩ 配置允许集）；`PageGuard` 把无权路由重定向到该角色第一张可看菜单页；详情页跟随父页面。**改菜单/新增页只改注册表**，不要在 Sidebar/App 手写显隐；面包屑由 `layout/breadcrumb.ts` 沿注册表推导
 - 表格 `components/DataGrid/`（双击编辑 + 行内 PATCH 队列）；列表容器 `.data-grid-scroll` 竖滚 + 表头吸顶；`selectable` + 受控 `selectedIds` 行多选批量操作；分页含「跳转到第几页」；`/` 聚焦搜索，`Cmd/Ctrl+K` 客户快速搜索（`CommandPalette`）；侧栏分组可折叠（localStorage）
 - 图标统一 `@phosphor-icons/react`，**禁止字符 glyph 当控件图标**；小图标 `weight="bold"` + `aria-hidden`
@@ -119,7 +121,7 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 
 - 服务端 session + 签名 httpOnly cookie（HMAC = `SESSION_SECRET`）。不做 JWT、不做飞书登录。密码 argon2id；登录要求 `system_role ∈ {admin, operator, assistant, intern}`。
 - Session idle 1 年滑动 + 10 年绝对上限（cookie Max-Age 与 idle 对齐，浏览器保留 ≥1 年）；最多每 30 分钟 touch 一次（或距上次 touch 超 1h 的回访）。禁用账户立即删 session **并撤销 PAT**。
-- **Agent PAT（K35）与 cookie 并行**：`Authorization: Bearer`，有 Bearer 不回落 cookie。数据访问走单一自由 SQL 端点 `POST /api/v1/agent/sql`（仅 Bearer，cookie 403）：better-sqlite3 `stmt.readonly` 判读写——只读语句任意 scope/角色放行（含渠道密钥列；**实习生除外，见下**）；写语句必须 write scope + admin/operator；DDL（CREATE/ALTER/DROP）对任何令牌一律 403；单语句；读上限 1000 行截断。
+- **Agent PAT（K35）与 cookie 并行**：`Authorization: Bearer`，有 Bearer 不回落 cookie。数据访问走单一自由 SQL 端点 `POST /api/v1/agent/sql`（仅 Bearer，cookie 403）：better-sqlite3 `stmt.readonly` 判读写——只读语句任意 scope/角色放行（含渠道密钥列；**实习生除外，见下**）；写语句必须 write scope + admin/operator；DDL（CREATE/ALTER/DROP）对任何令牌一律 403；单语句；读上限 1000 行截断。**权益三表对任何令牌只读**（K71：写 `customer_entitlements` / `entitlement_redemptions` / `entitlement_events` 一律 403——留痕只在 REST 路径完整；绊线在 prepare **之前**判，含注释/大小写/引号变体）。
 - **PAT 治理**（`/tokens` 授权管理，admin）：`GET /api/v1/auth/tokens/admin`（分页 + `status=active|revoked|expired`/`scope`/`userId` 过滤）+ `DELETE /api/v1/auth/tokens/admin/:id`（吊销任意），ACL `auth.list`/`auth.revoke` 仅 admin；吊销置 `revoked_at`+`revoked_by`，行不删、历史可查。
 - **corpus 档 PAT（K68，外部大脑语料同步专用）**：`scope=corpus` 签发即**永不过期**（`expires_at NULL`，前缀 `gbcrm_co_`，治理靠吊销 + `last_used_at` 审计）；session-auth 白名单钉死其只能 GET/HEAD `/api/v1/corpus/**` 与撤销自己的 `DELETE /auth/tokens/:id`，其余一律 403。
 - **实习生角色（K69，第四档 `system_role=intern`）**：语料/素材入库角色——对客户「按点操作」而不是「按条件取集合」。① 客户只给 `lookup`（`GET /api/v1/customers/lookup`：`q` 必填且 ≥2 字、`pageSize` ≤10、只回脱敏投影 `{id,nickname,customerType,city,phoneMasked,wechatMasked}`，复用列表模糊 WHERE）/ `read` / `create` / `update`，**不给 `list`**（客户列表与全部 xlsx 导出随 403）、不给 `delete` / `updateOwners`；素材与维护记录可增改不可删；其余资源缺席。② 两处整体拒绝不走矩阵：`POST /agent/sql` 对 intern 读写一律 403（在 parse / prepare **之前**、按请求时角色判——运营被降级后旧令牌立即失效）；`/corpus/**` 对 intern 一律 403 且**先于 corpus 令牌放行**（corpus 档能经 `POST /auth/tokens` 自助签发）。③ 读接口限速 `plugins/read-throttle.ts`（只管 intern 的 GET/HEAD，按 userId 固定窗口，挂在 session-auth 之后）：客户点查 120/分·1000/时、客户详情 30/分·300/时、其它 300/分·3000/时，`/materials/:id/file` 缩略图不计；超限 429 + warn 日志。是绊线不是墙。④ `POST /customers` 与 PATCH 同规则：body 含 `ownerId` 键需 `updateOwners`（assistant / intern 403）。⑤ 实习生照常安装 skill、签发 **write** 令牌；写操作全落在受 `can()` 约束的 REST 上，不需要新令牌档。⑥ 可配置页面权限的角色取 shared 的 `PAGE_ACCESS_ROLES`，不要在 service / repo / RolesTab 里手写角色清单。
@@ -146,6 +148,8 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 | customerRecords（K55） | ✓ | ✓ | list/read only | list/read/create/update（不可删） |
 | dealCommissions（K56，配置=update；payout 同） | ✓ | ✓ | list/read only | ✗ |
 | copywriting（K60，含模板维护与生成/审计） | ✓ | ✓ | list/read only | ✗ |
+| identities（K70；手工授予走 `customers.updateIdentities`） | ✓（含定义/规则维护、recompute） | list/read；手工授予 ✓ | list/read；手工授予 ✗ | list/read |
+| entitlements（K71；核销/撤销/作废=update，存量转化=create） | ✓ | ✓ | list/read only | ✗ |
 | system 配置（K46） | ✓ | ✗ | ✗ | ✗ |
 | jobs 后台任务（创建/查看/取消自己的） | ✓（+cancelAny 可取消他人） | ✓ | ✓ | ✗ |
 | Agent SQL 端点 / 语料同步接口 | ✓ | ✓ | 可用（SQL 读全量、写需 write） | **一律 403** |
@@ -158,7 +162,7 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 
 - 主底永远冷灰 `#F1F1EF`，禁整页铺玄黑。冷漆红 `#CE1432` 只点睛（面积 ≤5%）。玄黑底上的字用奶白 `#EDEAE3`，别用纯白。
 - 表格：**双击**进入编辑（单击只选中）；文本 debounce 300ms；Tab/Enter **先 flush 再导航**。不是完整 spreadsheet，不要上 AG Grid Enterprise。
-- 列表页：`q` + pageSize 25/50/100 + 至多一个类型/状态下拉。API 上的 `ownerId`/`channelId` 过滤可以有，**UI 不做**（例外：「我的运营」固定 ownerId=当前用户不加下拉；客户页一个标签下拉——`useResourceList` 的 `secondaryFilterKey`，仅客户页用；成交页 `/deals` 与 `/my/deals` 用多维筛选条 `DealFilterBar`）。
+- 列表页：`q` + pageSize 25/50/100 + 至多一个类型/状态下拉。API 上的 `ownerId`/`channelId` 过滤可以有，**UI 不做**（例外：「我的运营」固定 ownerId=当前用户不加下拉；客户页一个标签下拉——`useResourceList` 的 `secondaryFilterKey`，仅客户页用；成交页 `/deals` 与 `/my/deals` 用多维筛选条 `DealFilterBar`；客户页 / 我的客户页顶部 `IdentityFilterBar`（K70 内部身份族 + 在期/历史）；权益页 `/entitlements` 多维筛选（K71：状态 + 身份族 + 客户 + 30 天内到期））。
 
 ### 环境变量
 
@@ -176,8 +180,8 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 2. **团队成员 `/users`**：账户/昵称/真实姓名/电话/微信/岗位/系统角色/雇佣/账户状态。仅 admin 可写。
 3. **渠道资产 `/channels`**：内容/对客渠道账号，负责人 M2M；assistant 看不到登录资产。
 4. **产品目录 `/products`**：类型/状态/是否套餐/价格（分）。
-5. **客户信息 `/customers`**（K39/K41）：分页/模糊搜索/来源渠道/归属人单值/社交账号独立表（列表与导出不展示）；导出 `GET /customers/export.xlsx` 复用列表 WHERE、不分页。**所有 xlsx 导出日期单元格必须走 `lib/excel-date.ts` 的 `excelDate`/`excelDayText`**（伪 UTC Date 对齐 Asia/Shanghai 墙钟），禁止 `new Date(ts)` 直进单元格。
-6. **成交记录 `/deals`**（K42）：客户 FK 必填、负责人可空、`deal_date` 新建必填、`delivery_date` 可空；assistant 只读。列表筛选 `DealFilterBar` 参数：`customerId`/`ownerId`/`customerOwnerId`/`startDate`+`endDate`/`deliveryStartDate`+`deliveryEndDate`/`deliveryStatus=empty|notEmpty`——命名与成交分成列表 flat 参数一致。
+5. **客户信息 `/customers`**（K39/K41）：分页/模糊搜索（`q` 子串沾边匹配：昵称 / 真实姓名 / 手机 / 微信 / 城市 / 来历 / 备注 + 行业 / 职位 / **标签词**，多词 AND；行业是自由文本，**不做标准化**——「教育类的私董」靠 `q=教育`，近义词由 agent 多跑几次）/来源渠道/归属人单值/社交账号独立表（列表与导出不展示）；导出 `GET /customers/export.xlsx` 复用列表 WHERE、不分页。**所有 xlsx 导出日期单元格必须走 `lib/excel-date.ts` 的 `excelDate`/`excelDayText`**（伪 UTC Date 对齐 Asia/Shanghai 墙钟），禁止 `new Date(ts)` 直进单元格。
+6. **成交记录 `/deals`**（K42）：客户 FK 必填、负责人可空、`deal_date` 新建必填、`delivery_date` 可空（K71 起由关联权益的核销自动回填，**不要手改它表达已交付**，改核销权益）；assistant 只读。列表筛选 `DealFilterBar` 参数：`customerId`/`ownerId`/`customerOwnerId`/`startDate`+`endDate`/`deliveryStartDate`+`deliveryEndDate`/`deliveryStatus=empty|notEmpty`——命名与成交分成列表 flat 参数一致。
 7. **客户画像**（K45–K51）：标签词表 + 客户 M2M + AI 单条/批量打标（批量走后台任务）+ 总览页 `/customers/:id`（`GET /customers/:id/overview`）；AI 推断 `industry` 总是覆盖写回。
 8. **交付管理**（K44）：交付单/交付类型/交付项（项目维度 + 客户维度打勾）；圈子类（kind=circle）有专项工作台 `/deliveries/:id/circle`（+ 甘特/矩阵页）。
 9. **我的运营**：`/my/customers`（ownerId=我）`/my/deals`（负责人=我）；复用列表页固定过滤，不提供「新增」。
@@ -187,6 +191,8 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 15. **素材库 `/library`**（K63）：kind=file 的图片/文件素材——文件夹树 + 标签归档、多文件上传（sha256/宽高自动采集、软去重提示）、AI 识别（描述/标签/归档，失败可重跑）、双端检索下载（agent 走 skill 0.16.0 upload/download 与过滤参数）。
 13. **客户维护记录**（K55）：总览页时间线区块；状态变化用 `status_change` 记录 + content 表达，**不加 customers.status 列**。
 14. **文案工作台 `/copywriting`**（K60）：六维度提示词 + LLM 生成/审计 + 保存备查。
+16. **客户内部身份（会籍）**（K70）：私董等体系内身份按 `identity_types` / `identity_rules` / `customer_identities` 物化，由成交（`paid`+`gift`）与交付单自动同步、可人工授予，区分在期/历史；客户列表/导出/洞察/权益均可按身份族筛选；agent 走 skill `identities` / `members` 子命令或视图 `v_customer_identities`，**禁止用产品名 LIKE 猜口径**。
+17. **客户权益 `/entitlements`**（K71）：已购未交付服务按次数记为权益——录入（含成交 `dealId`）/ 核销（可挂交付单、自动回填成交 `delivery_date`）/ 撤销核销 / 调整 / 作废 / 软删，全部操作留痕可查；一次性「存量成交转入」把历史未交付成交转进来；**`deals.delivery_date IS NULL` 不再是未交付的真相源**，权益台账才是；agent 走 skill `entitlements` / `grant` / `redeem` / `revoke`，SQL 端点对权益表只读。
 
 飞书字段已全部移除（四张主表均无任何 `feishu_*` 列）。**v1 不做飞书 / CSV 导入**，不要加回 `import-feishu` 或 `FEISHU_*` 环境变量。主数据在管理端维护。
 

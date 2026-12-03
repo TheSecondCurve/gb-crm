@@ -53,6 +53,27 @@ export function customerColumns(role: SystemRole | null): GridColumn<CustomerDto
     { key: "city", label: "城市", editor: "text", editable: canUpdate },
     { key: "industry", label: "行业", editor: "text", editable: canUpdate },
     {
+      key: "identities",
+      label: "内部身份",
+      editable: false,
+      render: (row) => {
+        const list = row.identities ?? [];
+        if (list.length === 0) return "—";
+        return (
+          <span className="tag-list">
+            {list.map((id) => (
+              <span key={id.id}>
+                {badge(
+                  id.status === "active" ? id.name : `${id.name}(历史)`,
+                  id.status === "active" ? "accent" : "muted",
+                )}
+              </span>
+            ))}
+          </span>
+        );
+      },
+    },
+    {
       key: "tags",
       label: "标签",
       editable: false,

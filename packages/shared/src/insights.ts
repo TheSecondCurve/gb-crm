@@ -141,6 +141,8 @@ export const PIVOT_AXES = [
   { key: "stageTag", label: "阶段标签", scope: "stage" },
   { key: "identityTag", label: "身份标签", scope: "identity" },
   { key: "interestTag", label: "兴趣标签", scope: "interest" },
+  { key: "identityGroup", label: "内部身份大类" },
+  { key: "identity", label: "内部身份细分" },
   { key: "city", label: "城市" },
   { key: "region", label: "大区" },
   { key: "customerType", label: "客户类型" },

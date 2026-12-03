@@ -11,6 +11,15 @@ import type {
   DeliveryTypeKind,
   DeliveryTypeStatus,
   EmploymentStatus,
+  EntitlementEventType,
+  EntitlementSource,
+  EntitlementStatus,
+  EntitlementStatusFilter,
+  IdentityRuleTargetType,
+  IdentitySource,
+  IdentityStatus,
+  IdentityStatusFilter,
+  IdentityValidityMode,
   JobTitle,
   MaintenanceKind,
   MaterialAiStatus,
@@ -239,4 +248,70 @@ export const signalSourceTypeLabels: Record<SignalSourceType, string> = {
   note: "备注",
   transcript: "场次语料",
   manual: "人工补录",
+};
+
+/** 内部身份绑定规则目标类型（K70） */
+export const identityRuleTargetTypeLabels: Record<IdentityRuleTargetType, string> = {
+  product: "产品成交",
+  delivery_type: "交付类型",
+};
+
+/** 内部身份有效期模式（K70） */
+export const identityValidityModeLabels: Record<IdentityValidityMode, string> = {
+  fixed: "固定周期",
+  delivery: "跟随交付单",
+  rolling: "按月滚动",
+  permanent: "长期有效",
+};
+
+/** 客户内部身份来源（K70） */
+export const identitySourceLabels: Record<IdentitySource, string> = {
+  auto: "自动同步",
+  manual: "人工授予",
+};
+
+/** 客户内部身份状态（K70） */
+export const identityStatusLabels: Record<IdentityStatus, string> = {
+  active: "在期",
+  expired: "历史",
+};
+
+/** 客户内部身份筛选状态（K70） */
+export const identityStatusFilterLabels: Record<IdentityStatusFilter, string> = {
+  active: "在期",
+  expired: "历史",
+  all: "全部",
+};
+
+/** 客户权益状态（K71） */
+export const entitlementStatusLabels: Record<EntitlementStatus, string> = {
+  active: "待核销",
+  exhausted: "已用完",
+  expired: "已过期",
+  voided: "已作废",
+};
+
+/** 客户权益列表筛选状态（K71） */
+export const entitlementStatusFilterLabels: Record<EntitlementStatusFilter, string> = {
+  active: "待核销",
+  exhausted: "已用完",
+  expired: "已过期",
+  voided: "已作废",
+  all: "全部",
+};
+
+/** 客户权益来源（K71） */
+export const entitlementSourceLabels: Record<EntitlementSource, string> = {
+  deal: "成交转入",
+  manual: "手工录入",
+};
+
+/** 客户权益操作记录类型（K71） */
+export const entitlementEventTypeLabels: Record<EntitlementEventType, string> = {
+  create: "录入权益",
+  update: "调整权益",
+  redeem: "核销权益",
+  revoke: "撤销核销",
+  void: "作废权益",
+  delete: "删除权益",
 };

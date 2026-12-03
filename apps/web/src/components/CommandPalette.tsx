@@ -147,7 +147,16 @@ export function CommandPalette() {
                   onMouseEnter={() => setActive(i)}
                   onClick={() => select(c)}
                 >
-                  <span className="palette-name">{c.nickname}</span>
+                  <span className="palette-name">
+                    {c.nickname}
+                    {(c.identities ?? [])
+                      .filter((id) => id.status === "active")
+                      .map((id) => (
+                        <span key={id.id} className="badge badge-accent" style={{ marginLeft: 6 }}>
+                          {id.name}
+                        </span>
+                      ))}
+                  </span>
                   <span className="palette-meta">
                     {c.phone || c.wechat || c.city ? [c.phone, c.wechat, c.city].filter(Boolean).join(" / ") : "—"}
                   </span>
