@@ -15,6 +15,7 @@ import { deals } from "../../db/schema.js";
 import { createAudit, type AuditContext } from "../../lib/audit.js";
 import { ApiError, unprocessable } from "../../plugins/error-handler.js";
 import { findLiveProductIds, findLiveUserIds, insertDeal, occUpdateDeal } from "../deals/repo.js";
+import { createCustomer } from "../customers/service.js";
 import { recomputeCustomerIdentities } from "../identities/sync.js";
 import { getTenantAccessToken, searchAllRecords, type FeishuRecord } from "./client.js";
 import {
@@ -30,6 +31,8 @@ import {
   findChannelOwnerIds,
   findLiveByOrderNo,
   findLiveCustomerByPhone,
+  findLiveCustomersByExactName,
+  findLiveCustomersByNameSubstring,
 } from "./repo.js";
 
 /** 同步来源标识（deals.source_type） */
@@ -53,9 +56,11 @@ export interface FeishuDealSyncJobResult {
   updated: number;
   /** order_no 命中无来源成交并补写 source 列 */
   adopted: number;
+  /** 模糊匹配落空后自动新建的客户数（昵称兜底「飞书客户#recId」） */
+  customersCreated: number;
   /** 全量比对后无任何字段变化（bitable search 不回传修改时间，每轮全扫，靠此计数保持零写入） */
   unchanged: number;
-  /** 挂起（客户/产品无法归一，待人工处理；源端修改或 full 重扫自动重试） */
+  /** 挂起（客户多候选待人工确认；产品未归一仅新建路径挂起；源端修改或 full 重扫自动重试） */
   pending: number;
   skippedDeleted: number;
   failed: number;
@@ -132,7 +137,10 @@ function parseDeliveryDateText(v: unknown): number | null {
 interface ParsedRecord {
   recordId: string;
   lastModifiedMs: number;
+  /** 客户昵称（飞书列原文，不再与姓名合并） */
   nickname: string | null;
+  /** 客户姓名（飞书列原文） */
+  realName: string | null;
   phone: string | null;
   dealDateMs: number;
   amountCents: number | null;
@@ -154,7 +162,8 @@ function parseRecord(rec: FeishuRecord): ParsedRecord | null {
   return {
     recordId: rec.recordId,
     lastModifiedMs: rec.lastModifiedMs,
-    nickname: cellText(f["客户昵称"]) ?? cellText(f["客户姓名"]),
+    nickname: cellText(f["客户昵称"]),
+    realName: cellText(f["客户姓名"]),
     phone: cellText(f["客户手机号"]),
     dealDateMs,
     amountCents: yuan === null ? null : Math.round(yuan * 100),
@@ -188,12 +197,14 @@ function pushFailure(result: FeishuDealSyncJobResult, failure: FeishuDealSyncFai
 
 // ---- 单行 upsert（每行独立事务，一行坏不拖垮整批）----
 
-type SyncOutcome = "created" | "updated" | "adopted" | "pending" | "skippedDeleted";
+type SyncOutcome = "created" | "updated" | "adopted" | "unchanged" | "pending" | "skippedDeleted";
 
 interface SyncOneResult {
   outcome: SyncOutcome;
   /** outcome=pending 时的挂起原因（进 result.failures） */
   pendingMessage?: string;
+  /** outcome=created 且本单新建了客户 */
+  customersCreated?: number;
 }
 
 /** 产品归一：`产品|付款平台` 复合键 → 纯产品键 → 外部分销产品兜底；全落空且无兜底 → 挂起 */
@@ -236,6 +247,45 @@ function resolveOwnerViaChannel(
   return { ownerId, channelId };
 }
 
+function resolveCustomerLadder(
+  db: Db,
+  rec: ParsedRecord,
+):
+  | { kind: "found"; customerId: number }
+  | { kind: "ambiguous"; name: string; candidates: string[] }
+  | { kind: "none" } {
+  // 手机号精确（最优先）
+  if (rec.phone) {
+    const byPhone = findLiveCustomerByPhone(db, rec.phone);
+    if (byPhone) return { kind: "found", customerId: byPhone.id };
+  }
+  // 昵称 / 姓名，逐名两级：精确（多候选挂起）→ 子串（最小 2 字，多候选挂起）
+  const names = [...new Set([rec.nickname, rec.realName].filter((n): n is string => !!n))];
+  for (const name of names) {
+    const exact = findLiveCustomersByExactName(db, name);
+    if (exact.length === 1) return { kind: "found", customerId: exact[0]!.id };
+    if (exact.length > 1) {
+      return {
+        kind: "ambiguous",
+        name,
+        candidates: exact.slice(0, 5).map((c) => c.nickname ?? `#${c.id}`),
+      };
+    }
+    if ([...name].length >= 2) {
+      const sub = findLiveCustomersByNameSubstring(db, name);
+      if (sub.length === 1) return { kind: "found", customerId: sub[0]!.id };
+      if (sub.length > 1) {
+        return {
+          kind: "ambiguous",
+          name,
+          candidates: sub.slice(0, 5).map((c) => c.nickname ?? `#${c.id}`),
+        };
+      }
+    }
+  }
+  return { kind: "none" };
+}
+
 function syncOneRecord(
   db: Db,
   rec: ParsedRecord,
@@ -244,38 +294,40 @@ function syncOneRecord(
 ): SyncOneResult {
   const audit = createAudit(ctx);
 
-  // 1) 客户：手机号精确匹配 live 行；挂起，绝不自动建客户
-  const customer = rec.phone ? findLiveCustomerByPhone(db, rec.phone) : undefined;
-  if (!customer) {
-    return {
-      outcome: "pending",
-      pendingMessage: rec.phone
-        ? `挂起：手机号 ${rec.phone} 未匹配到在线客户`
-        : "挂起：记录缺手机号，无法定位客户",
-    };
-  }
-
-  // 2) 成交匹配预读（单写者场景，读在事务外无碍）：source_ref → order_no → 新建
+  // 1) 成交匹配先行：source_ref（含软删）→ order_no 收养 → 新建。
+  //    命中已有成交（更新/收养）时以成交上的 customerId 为准——不做客户匹配、永不因此挂起
+  //    （上轮已按当时信息落档；记录缺手机号也一样照常更新）。
   const byRef = findAnyBySourceRef(db, FEISHU_SOURCE_TYPE, rec.recordId);
-  const byOrder =
-    byRef === undefined && rec.orderNo ? findLiveByOrderNo(db, rec.orderNo) : undefined;
+  const byOrder = byRef === undefined && rec.orderNo ? findLiveByOrderNo(db, rec.orderNo) : undefined;
   const isCreate = byRef === undefined && byOrder === undefined;
+
+  // 2) 客户定位：仅新建路径需要。三级：手机号精确 → 昵称/姓名精确 → 子串（最小 2 字）；
+  //    多候选 → 挂起待人工；全落空 → 自动新建客户（昵称兜底「飞书客户#recId」）。
+  let ladder: ReturnType<typeof resolveCustomerLadder> | null = null;
+  let pendingMessage: string | undefined;
+  if (isCreate) {
+    ladder = resolveCustomerLadder(db, rec);
+    if (ladder.kind === "ambiguous") {
+      pendingMessage = `挂起：客户「${ladder.name}」匹配到多个候选（${ladder.candidates.join("、")}），请人工确认`;
+    }
+  }
 
   // 3) 产品归一：`产品|付款平台` 复合键 → 纯产品键 → 外部分销兜底。
   //    未归一只在【新建】路径挂起；更新/收养照常进行、只是不碰产品（保留既有值）。
   const product = resolveProduct(db, rec, cfg);
-  if (isCreate && product.pendingMessage) {
-    return { outcome: "pending", pendingMessage: product.pendingMessage };
+  if (isCreate && !pendingMessage && product.pendingMessage) {
+    pendingMessage = product.pendingMessage;
   }
   const productId = product.productId;
   const { ownerId, channelId } = resolveOwnerViaChannel(db, rec.assistant, cfg.assistantChannelMap);
   const remark = composeRemark(rec);
 
-  return inTx(db, (tx) => {
-    // 渠道有映射 → 顺手挂为客户来源渠道（已存在则不动）
-    if (channelId !== null) ensureCustomerSourceChannel(tx, customer.id, channelId);
+  if (pendingMessage) return { outcome: "pending", pendingMessage };
 
+  return inTx(db, (tx) => {
     if (byRef) {
+      // 渠道有映射 → 顺手挂为客户来源渠道（已存在则不动）
+      if (channelId !== null) ensureCustomerSourceChannel(tx, byRef.customerId, channelId);
       if (byRef.deletedAt !== null) return { outcome: "skippedDeleted" };
       // 更新：飞书拥有的字段覆盖；productId/ownerId 只填空；deliveryDate 只填空；stage 不改。
       // 变更检测：与当前行逐键比对，完全一致 → unchanged（零写入，不动 updated_at）
@@ -291,22 +343,22 @@ function syncOneRecord(
           : {}),
       };
       const changed = (Object.keys(fields) as (keyof typeof fields)[]).some(
-        (k) => JSON.stringify(byRef[k]) !== JSON.stringify(fields[k]),
+        (k) => JSON.stringify((byRef as Record<string, unknown>)[k]) !== JSON.stringify(fields[k]),
       );
       if (!changed) return { outcome: "unchanged" };
       if (occUpdateDeal(tx, byRef.id, byRef.updatedAt, { ...fields, ...audit }) === 0) {
         throw unprocessable(`成交#${byRef.id} 更新时发生并发冲突`);
       }
-      recomputeCustomerIdentities(tx, [customer.id], ctx);
+      recomputeCustomerIdentities(tx, [byRef.customerId], ctx);
       return { outcome: "updated" };
     }
 
     if (byOrder) {
+      if (channelId !== null) ensureCustomerSourceChannel(tx, byOrder.deal.customerId, channelId);
       if (byOrder.hasSource) {
         throw unprocessable(`订单号 ${rec.orderNo} 已被其它来源成交#${byOrder.deal.id} 引用`);
       }
-      // 收养：单次 OCC 写——source 两列 + 所有权语义字段（amountCents/dealDate/paymentRemark 覆盖，
-      // productId/ownerId/deliveryDate 只填空）+ 审计；不拆两次写（先写 source 再 OCC 会撞自己 bump 的 updated_at）
+      // 收养：单次 OCC 写——source 两列 + 所有权语义字段 + 审计（不拆两次写，避免撞自己 bump 的 updated_at）
       const set: Parameters<typeof occUpdateDeal>[3] = {
         sourceType: FEISHU_SOURCE_TYPE,
         sourceRef: rec.recordId,
@@ -323,13 +375,31 @@ function syncOneRecord(
       if (occUpdateDeal(tx, byOrder.deal.id, byOrder.deal.updatedAt, set) === 0) {
         throw unprocessable(`成交#${byOrder.deal.id} 收养时发生并发冲突`);
       }
-      recomputeCustomerIdentities(tx, [customer.id], ctx);
+      recomputeCustomerIdentities(tx, [byOrder.deal.customerId], ctx);
       return { outcome: "adopted" };
     }
 
-    // 4) 新建：stage=paid；带 source 两列；事务内重算 K70 身份（与 createDeal 行为一致）
+    // 4) 新建：客户定位（三级命中复用 / 落空自动建客）→ stage=paid 成交 + source 两列 + K70 身份重算
+    let customerId: number;
+    let newCustomer = false;
+    if (ladder && ladder.kind === "found") {
+      customerId = ladder.customerId;
+    } else {
+      customerId = createCustomer(
+        tx,
+        {
+          nickname: rec.nickname ?? rec.realName ?? `飞书客户#${rec.recordId}`,
+          realName: rec.realName,
+          phone: rec.phone,
+          customerType: "customer",
+        },
+        ctx,
+      ).id;
+      newCustomer = true;
+    }
+    if (channelId !== null) ensureCustomerSourceChannel(tx, customerId, channelId);
     insertDeal(tx, {
-      customerId: customer.id,
+      customerId,
       productId,
       ownerId,
       stage: "paid",
@@ -342,8 +412,8 @@ function syncOneRecord(
       sourceRef: rec.recordId,
       ...audit,
     });
-    recomputeCustomerIdentities(tx, [customer.id], ctx);
-    return { outcome: "created" };
+    recomputeCustomerIdentities(tx, [customerId], ctx);
+    return { outcome: "created", customersCreated: newCustomer ? 1 : 0 };
   });
 }
 
@@ -370,6 +440,7 @@ export async function runFeishuDealSyncJob(
     created: 0,
     updated: 0,
     adopted: 0,
+    customersCreated: 0,
     unchanged: 0,
     pending: 0,
     skippedDeleted: 0,
@@ -413,7 +484,7 @@ export async function runFeishuDealSyncJob(
     }
     result.scanned += 1;
     try {
-      const { outcome, pendingMessage } = syncOneRecord(db, parsed, cfg, ctx);
+      const { outcome, pendingMessage, customersCreated } = syncOneRecord(db, parsed, cfg, ctx);
       if (outcome === "created") result.created += 1;
       else if (outcome === "updated") result.updated += 1;
       else if (outcome === "adopted") result.adopted += 1;
@@ -429,6 +500,7 @@ export async function runFeishuDealSyncJob(
       } else {
         result.skippedDeleted += 1;
       }
+      if (customersCreated) result.customersCreated += customersCreated;
       if (rec.lastModifiedMs > maxProcessedMs) maxProcessedMs = rec.lastModifiedMs;
     } catch (err) {
       result.failed += 1;
