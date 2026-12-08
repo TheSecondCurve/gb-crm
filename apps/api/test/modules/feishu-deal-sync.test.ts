@@ -104,7 +104,7 @@ function seedFeishuConfig(db: Db, overrides: Record<string, unknown> = {}): void
     appToken: "OzZcbBHa5aDnVvscpyxc6QE1nzg",
     tableId: "tblU1tSP7A0LZ0t9",
     productMap: {},
-    assistantChannelMap: {}, externalProductId: null,
+    assistantChannelMap: {}, assistantUserMap: {}, externalProductId: null,
     watermark: { lastModifiedMs: 0 },
     ...overrides,
   });
@@ -958,3 +958,44 @@ describe("飞书成交同步 · 客户匹配梯子", () => {
     expect(allDeals()).toHaveLength(1);
   });
 });
+
+  it("assistantUserMap 直配用户：报单写人名 → 归属正确的人，不挂渠道", async () => {
+    seedProduct18(tmp.db);
+    await seedUser(tmp.db, { username: "alice", systemRole: "admin", nickname: "小胖" });
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, {
+      productMap: { "2026女商私董": 18 },
+      assistantUserMap: { 小胖: 1 },
+    });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recUser001", stdFields({ 成交小助手: "小胖", 订单编号: null }))]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(1);
+    expect(allDeals()[0]!.ownerId).toBe(1);
+    // 直配无渠道 → 不挂来源渠道
+    expect(tmp.db.select().from(customerSourceChannels).all()).toHaveLength(0);
+  });
+
+  it("同人双写法：人名（直配）与渠道名（渠道映射）都能归到同一归属人", async () => {
+    seedProduct18(tmp.db);
+    await seedUser(tmp.db, { username: "alice", systemRole: "admin", nickname: "气球" }); // users id=1
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    const ch = seedChannelWithOwner(tmp.db, "闪光小助手-漫漫", 1); // 渠道归属 = 气球(1)
+    seedFeishuConfig(tmp.db, {
+      productMap: { "2026女商私董": 18 },
+      assistantUserMap: { 气球: 1 },
+      assistantChannelMap: { 漫漫: ch },
+    });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recBoth0001", stdFields({ 成交小助手: "气球", 订单编号: "7001" })),
+        fsRec("recBoth0002", stdFields({ 成交小助手: "漫漫", 订单编号: "7002" })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(2);
+    const byOrder = (no: string) => allDeals().find((d) => d.orderNo === no)!;
+    expect(byOrder("7001")!.ownerId).toBe(1); // 人名直配
+    expect(byOrder("7002")!.ownerId).toBe(1); // 渠道名 → 渠道归属人
+  });
