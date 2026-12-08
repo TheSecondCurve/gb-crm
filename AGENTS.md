@@ -2,7 +2,7 @@
 
 闪光团队客户信息管理系统（品牌文案 **「女商 私域运营管理端」**）。内网单进程：Vite + React 管理端 + Fastify REST + SQLite。
 
-本文件是给编码代理的**工作契约**：工程结构、命令、硬性约定。功能细节与全部编号决策（K1–K69）查 `docs/design.md` 的 Key Decisions 表——那是唯一真相源，本文件不复述。需求原文 `docs/core.md`，视觉 `docs/style.md`，Agent 签发与 Skill 用法 `docs/dev.md`，远程备份（Cloudflare R2）指南 `docs/remote-backup.md`。
+本文件是给编码代理的**工作契约**：工程结构、命令、硬性约定。功能细节与全部编号决策（K1–K72）查 `docs/design.md` 的 Key Decisions 表——那是唯一真相源，本文件不复述。需求原文 `docs/core.md`，视觉 `docs/style.md`，Agent 签发与 Skill 用法 `docs/dev.md`，远程备份（Cloudflare R2）指南 `docs/remote-backup.md`。
 
 ## 工程结构
 
@@ -40,6 +40,7 @@ gb-crm/
 - `system`（K46/K50/K53/K57/K61）通用 `system_configs` 表按 `code` 行扩展，不建表：`llm`（LLM 配置，GET 掩码/PATCH，admin）、`pageAccess`（角色→页面权限，只在 can() 允许集内收缩）、`s3`/`materialsS3`/`workbenchS3`（备份/资料/工作台快照三套互相独立的对象存储，各自 `GET/PATCH + POST .../test`，secret 只回掩码、enabled=true 时四要素齐备否则 422）、`commissionDefault`（K56 分成默认方案）、`copywritingPrompts`（K60+ 文案工作台 generate/review/audit system prompt 覆盖值，GET 生效值缺省内置女商红线默认（prompts.ts 为最后真相）、PATCH null/空串恢复默认，admin）、`copywritingLlm`（K60++ 文案专用 LLM：完整时 copywriting 三端点优先走这里否则回退 code='llm'，GET 掩码 + dedicatedReady、PATCH 空串/缺席保留旧值与 null 清除 key、`POST /system/copywriting-llm/test` 可选 body 现值覆盖探测，admin）、`assetsLlm`（K63 素材识别 vision LLM：完整时素材图片 AI 识别优先走这里否则回退 code='llm'，端点形态与 copywritingLlm 完全同构，admin）
 - `jobs`（K51/K52）后台任务 `background_jobs` + 定时调度 `job_schedules`；执行器 `runner.ts` 进程内**串行**消费 queued（`pumpOnce()` 测试 / `start()` 生产），调度器 CAS 推进到期 cron（`lib/cron.ts` 零依赖，按进程本地时区——生产容器 `TZ=Asia/Shanghai`）；任务类型 `registry.ts` 注册（未知 422、params 创建+执行双侧 Zod 校验、创建预检 LLM 就绪 422）
 - `miniprogram-sync`（K64）小程序客户同步：拉模式调小程序后端 `/agent/sql`（read 档 PAT），按 `(updated_at,id)` 水印增量 upsert customers——openid 匹配 → phone 精确链接老客 → 新建（挂渠道/标签 + lead 记录锚定注册时间）；**只新建+只填空不覆盖人工值**，软删不复活；配置存 `system_configs code='miniprogramSync'`（无 UI，agent SQL 一次性写入），坏行跳过计入 `result.failures` 不中断整批
+- `feishu-deal-sync`（K72）飞书成交同步：拉模式经飞书开放平台 bitable 全量拉「成交登记总表」，按 `last_modified_time` 水位 upsert deals——**source_ref 结构化 1:1（live 唯一索引）→ order_no 收养 → 新建**；客户只按手机号匹配（挂起不建客）；产品经 productMap 归一（`产品|平台` 复合键分流 365 连麦；未命中落 externalProductId 外部分销产品兜底，兜底也未配置仅新建挂起）；小助手昵称经 assistantChannelMap 走**渠道**→channel_owners 单一归属人（并挂客户来源渠道）；飞书拥有金额/日期/订单号/备注，productId/ownerId 只填空，deliveryDate 只填空；配置存 `system_configs code='feishuDealSync'`，`params.full=true` 全量重扫
 - `materials`（K54/K57/K58/K63）交付资料 + 素材库：可空挂交付单（孤儿允许）+ 客户 M2M；文本类全文入 `content`、媒体类只存 url、file 走 materialsS3 multipart；FTS5 trigram 虚表（索引 title+description+content；≥3 字符 MATCH、<3 回退 LIKE；FTS 不入 Drizzle schema，repo 用 `db.$client`）；K63 素材库——`material_folders` 树（同级唯一/仅空可删/`folderPath` 逐级缺则自动建）、入库采集 sha256+图片宽高（零依赖 header 解析）+ `duplicateOfId` 软去重提示、vision LLM 异步识别（描述填空/标签并集/归档只匹配现有文件夹，`material-ai-enrich` 任务 + `POST /materials/:id/enrich` 重跑 + `material-file-meta-backfill` 存量回填）、列表过滤 folderId/folderPath/tagIds·tagNames AND/checksum/aiStatus
 - `corpus`（K68）语料同步端点（外部大脑消费，拉模式变更流）：`GET /corpus/documents`（文本类 transcript/text；updatedSince 缺省全量仅 live、给定增量=live 更新行 + 墓碑 `{id,deleted:true,updatedAt}` 且**墓碑不受内容过滤影响**；默认 updated_at 升序排空、`meta.nextSince` 接力水位；`include=content` 时 pageSize 上限 25；过滤 q/tagIds·tagNames/deliveryKind 只作用 live）+ `GET /corpus/documents/:id` 单条（软删/非文本 404）+ `GET /corpus/head` 水位探针；授权=corpus 档 PAT（永不过期）或 materials 读权限身份，repo 复用 materials 的 searchWhere/liveDeliveryOfKind、装配复用 assembleMaterialDetails 投影；无限流
 - `customer-records`（K55）客户维护记录嵌套路由，纯时间线，**不新增 customers.status 列**；新建 follow_up/lead 顺带 bump `customers.last_followed_at`
@@ -194,11 +195,11 @@ Workspace 依赖写法：`"@gb-crm/shared": "*"`（npm 不支持 `workspace:*`�
 16. **客户内部身份（会籍）**（K70）：私董等体系内身份按 `identity_types` / `identity_rules` / `customer_identities` 物化，由成交（`paid`+`gift`）与交付单自动同步、可人工授予，区分在期/历史；客户列表/导出/洞察/权益均可按身份族筛选；agent 走 skill `identities` / `members` 子命令或视图 `v_customer_identities`，**禁止用产品名 LIKE 猜口径**。
 17. **客户权益 `/entitlements`**（K71）：已购未交付服务按次数记为权益——录入（含成交 `dealId`）/ 核销（可挂交付单、自动回填成交 `delivery_date`）/ 撤销核销 / 调整 / 作废 / 软删，全部操作留痕可查；一次性「存量成交转入」把历史未交付成交转进来；**`deals.delivery_date IS NULL` 不再是未交付的真相源**，权益台账才是；agent 走 skill `entitlements` / `grant` / `redeem` / `revoke`，SQL 端点对权益表只读。
 
-飞书字段已全部移除（四张主表均无任何 `feishu_*` 列）。**v1 不做飞书 / CSV 导入**，不要加回 `import-feishu` 或 `FEISHU_*` 环境变量。主数据在管理端维护。
+飞书字段已全部移除（四张主表均无任何 `feishu_*` 列）。**v1 不做飞书 / CSV 导入**，不要加回 `import-feishu` 或 `FEISHU_*` 环境变量；唯一例外是 K72 单向拉取型同步（CRM 只读飞书，不回写）。主数据在管理端维护。
 
 ## 明确不要做
 
-- 飞书双向同步、飞书 OAuth、飞书机器人、飞书/CSV 导入脚本
+- 飞书双向同步、飞书 OAuth、飞书机器人、飞书/CSV 导入脚本（唯一例外：K72 单向拉取，CRM 只读飞书、不回写）
 - JWT、GraphQL、微服务、Kafka、Redis、对象存储、Postgres（Agent SQL 端点是 K35 已拍板的唯一例外，规则见上）
 - 微信小程序 / 支付（只留 `wechat_openid` 列）
 - 移动 App、i18n、暗色主题

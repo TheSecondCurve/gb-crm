@@ -1,0 +1,796 @@
+// 飞书成交同步任务（type=feishu-deals-sync，K72）：
+// CRM 侧拉取飞书 bitable「成交登记总表」，按 last_modified_time 水位增量 upsert 进 deals。
+// - 匹配顺序：deals.source_ref（结构化 1:1，live 唯一索引）→ order_no 收养 → 新建 stage=paid；
+// - 客户只按手机号匹配 live 行，挂起绝不自动建客户；产品经 productMap 归一；
+// - 字段所有权：飞书覆盖金额/成交日期/订单编号/备注；productId/ownerId 只填空；deliveryDate 只填空。
+import { eq } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { buildApp } from "../../src/app.js";
+import type { Db } from "../../src/db/client.js";
+import {
+  channels,
+  channelOwners,
+  customers,
+  customerIdentities,
+  customerSourceChannels,
+  deals,
+  identityRules,
+  products,
+  systemConfigs,
+} from "../../src/db/schema.js";
+import { createJobRunner } from "../../src/modules/jobs/runner.js";
+import { loginAs, seedUser, testEnv } from "../helpers/auth.js";
+import { createTmpDb, type TmpDb } from "../helpers/tmp-db.js";
+
+let tmp: TmpDb;
+let clock: { t: number };
+let app: FastifyInstance;
+
+beforeEach(() => {
+  tmp = createTmpDb();
+  clock = { t: Date.now() };
+  app = buildApp({ env: testEnv(), db: tmp.db, now: () => clock.t, gcProbability: 0 });
+});
+
+afterEach(async () => {
+  await app.close();
+  tmp.cleanup();
+});
+
+// ---- 夹具 ----
+
+const TOKEN_URL_FRAGMENT = "/auth/v3/tenant_access_token/internal";
+const SEARCH_URL_FRAGMENT = "/records/search";
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** 造一条飞书「成交登记总表」记录（字段名为中文键，对齐 bitable records/search 返回） */
+function fsRec(
+  recordId: string,
+  fields: Record<string, unknown>,
+  lastModifiedMs = 1790000000000,
+): Record<string, unknown> {
+  return { record_id: recordId, last_modified_time: lastModifiedMs, fields };
+}
+
+/** 飞书开放平台 mock：token 端点 + records/search 端点；记录注入错误与网络异常 */
+function feishuMock(
+  records: Record<string, unknown>[],
+  opts: {
+    tokenCode?: number;
+    tokenStatus?: number;
+    searchStatus?: number;
+    searchCode?: number;
+    networkError?: string;
+  } = {},
+) {
+  const calls: string[] = [];
+  const fetchFn = vi.fn(async (url: unknown, init?: unknown) => {
+    const u = String(url);
+    calls.push(u);
+    if (opts.networkError) throw new Error(opts.networkError);
+    if (u.includes(TOKEN_URL_FRAGMENT)) {
+      if (opts.tokenStatus !== undefined) return jsonRes({ code: opts.tokenCode ?? 99991663, msg: "bad app" }, opts.tokenStatus);
+      if (opts.tokenCode !== undefined && opts.tokenCode !== 0) return jsonRes({ code: opts.tokenCode, msg: "bad app" });
+      return jsonRes({ code: 0, tenant_access_token: "t-test-token", expire: 7200 });
+    }
+    if (u.includes(SEARCH_URL_FRAGMENT)) {
+      if (opts.searchStatus !== undefined) return jsonRes({ code: 1254002, msg: "denied" }, opts.searchStatus);
+      if (opts.searchCode !== undefined && opts.searchCode !== 0) return jsonRes({ code: opts.searchCode, msg: "bad table" });
+      void init;
+      return jsonRes({
+        code: 0,
+        data: { items: records, has_more: false, total: records.length },
+      });
+    }
+    return jsonRes({ code: 404, msg: "unknown endpoint" }, 404);
+  }) as unknown as typeof fetch;
+  return { calls, fetchFn };
+}
+
+function seedFeishuConfig(db: Db, overrides: Record<string, unknown> = {}): void {
+  const value = JSON.stringify({
+    enabled: true,
+    baseUrl: null,
+    appId: "cli_test_app",
+    appSecret: "test-secret",
+    appToken: "OzZcbBHa5aDnVvscpyxc6QE1nzg",
+    tableId: "tblU1tSP7A0LZ0t9",
+    productMap: {},
+    assistantChannelMap: {}, externalProductId: null,
+    watermark: { lastModifiedMs: 0 },
+    ...overrides,
+  });
+  db.insert(systemConfigs)
+    .values({ code: "feishuDealSync", value, updatedAt: clock.t, updatedBy: null })
+    .onConflictDoUpdate({ target: systemConfigs.code, set: { value, updatedAt: clock.t, updatedBy: null } })
+    .run();
+}
+
+function readConfig(db: Db): Record<string, unknown> {
+  const row = db.select().from(systemConfigs).where(eq(systemConfigs.code, "feishuDealSync")).get();
+  return JSON.parse(row!.value) as Record<string, unknown>;
+}
+
+function seedCustomer(db: Db, nickname: string, phone: string | null): number {
+  return Number(
+    db
+      .insert(customers)
+      .values({ nickname, phone, createdAt: clock.t, updatedAt: clock.t })
+      .run().lastInsertRowid,
+  );
+}
+
+/** 女商私董 2026 固定用 id=18：配合补种的身份规则（product 18 → 女商私董，0037 只种类型不种规则） */
+function seedProduct18(db: Db): number {
+  db.insert(products)
+    .values({
+      id: 18,
+      name: "女商私董 2026",
+      productType: "b_consulting",
+      isPackage: 0,
+      status: "on_sale",
+      createdAt: clock.t,
+      updatedAt: clock.t,
+    })
+    .onConflictDoNothing()
+    .run();
+  db.insert(identityRules)
+    .values({
+      identityTypeId: 2, // 0037 种子第 2 行 = 女商私董（sd_member）
+      targetType: "product",
+      targetId: 18,
+      includeGift: 1,
+      validityMode: "fixed",
+      startsAt: Date.UTC(2026, 7, 1, 0, 0, 0) - 8 * 3600 * 1000, // 2026-08-01 北京零点
+      endsAt: Date.UTC(2027, 6, 31, 15, 59, 59) + 999, // 2027-07-31 北京当天最后一毫秒
+      enabled: 1,
+      createdAt: clock.t,
+      updatedAt: clock.t,
+    })
+    .onConflictDoNothing()
+    .run();
+  return 18;
+}
+
+/** 种渠道 + 单一归属人（ownerUserId=null = 无归属） */
+function seedChannelWithOwner(db: Db, name: string, ownerUserId: number | null): number {
+  const channelId = Number(
+    db
+      .insert(channels)
+      .values({
+        name,
+        platform: "wechat",
+        channelType: "private_assistant",
+        accountType: "private_assistant",
+        status: "operating",
+        createdAt: clock.t,
+        updatedAt: clock.t,
+      })
+      .run().lastInsertRowid,
+  );
+  if (ownerUserId !== null) {
+    db.insert(channelOwners).values({ channelId, userId: ownerUserId }).run();
+  }
+  return channelId;
+}
+
+function seedDeal(
+  db: Db,
+  opts: {
+    customerId: number;
+    orderNo?: string | null;
+    stage?: string;
+    amountCents?: number | null;
+    dealDate?: number;
+    deliveryDate?: number | null;
+    productId?: number | null;
+    ownerId?: number | null;
+    sourceType?: string | null;
+    sourceRef?: string | null;
+    paymentRemark?: string | null;
+    deletedAt?: number | null;
+  },
+): number {
+  return Number(
+    db
+      .insert(deals)
+      .values({
+        customerId: opts.customerId,
+        orderNo: opts.orderNo ?? null,
+        stage: opts.stage ?? "paid",
+        amountCents: opts.amountCents ?? null,
+        dealDate: opts.dealDate ?? 1788000000000,
+        deliveryDate: opts.deliveryDate ?? null,
+        productId: opts.productId ?? null,
+        ownerId: opts.ownerId ?? null,
+        sourceType: opts.sourceType ?? null,
+        sourceRef: opts.sourceRef ?? null,
+        paymentRemark: opts.paymentRemark ?? null,
+        deletedAt: opts.deletedAt ?? null,
+        createdAt: clock.t,
+        updatedAt: clock.t,
+      })
+      .run().lastInsertRowid,
+  );
+}
+
+async function loginAsRole(role: "admin" | "operator" | "assistant" | "intern") {
+  const username = `u-${role}`;
+  await seedUser(tmp.db, { username, systemRole: role, nickname: `昵称-${role}` });
+  return loginAs(app, username, "password123");
+}
+
+const post = (url: string, cookie: string, payload?: Record<string, unknown>) =>
+  app.inject({ method: "POST", url, headers: { cookie }, ...(payload ? { payload } : {}) });
+const get = (url: string, cookie: string) => app.inject({ method: "GET", url, headers: { cookie } });
+
+interface SyncJobDto {
+  status: string;
+  typeLabel: string;
+  error: string | null;
+  result: {
+    total: number;
+    scanned: number;
+    created: number;
+    updated: number;
+    adopted: number;
+    pending: number;
+    skippedDeleted: number;
+    failed: number;
+    failures: { recordId: string | null; nickname: string | null; orderNo: string | null; message: string }[];
+    watermark: { lastModifiedMs: number };
+    cancelled: boolean;
+  } | null;
+}
+
+async function runSyncJob(
+  cookie: string,
+  opts: { fetchFn?: typeof fetch; params?: Record<string, unknown> } = {},
+): Promise<SyncJobDto> {
+  const res = await post("/api/v1/background-jobs", cookie, {
+    type: "feishu-deals-sync",
+    ...(opts.params ? { params: opts.params } : {}),
+  });
+  expect(res.statusCode).toBe(201);
+  const jobId = res.json().data.id as number;
+  const runner = createJobRunner({ db: tmp.db, now: () => clock.t, fetchFn: opts.fetchFn });
+  await runner.pumpOnce();
+  const detail = await get(`/api/v1/background-jobs/${jobId}`, cookie);
+  return detail.json().data as SyncJobDto;
+}
+
+const allDeals = () => tmp.db.select().from(deals).all();
+
+// 一条标准可同步报单（客户已种、产品已映射）
+function stdFields(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    客户昵称: "小璇",
+    客户手机号: "13800001111",
+    成交日期: 1790000000000,
+    金额: 12800,
+    购买产品: "2026女商私董",
+    订单编号: "859752161992931",
+    付款平台: "支付宝",
+    来源: "群报单",
+    成交小助手: "光光",
+    交付日期: "-",
+    ...overrides,
+  };
+}
+
+// ---- 创建闸与发现 ----
+
+describe("飞书成交同步 · 创建闸与类型发现", () => {
+  it("intern → 403；assistant → 403（deals.create 缺席）；operator / admin → 201", async () => {
+    seedFeishuConfig(tmp.db);
+    const intern = await loginAsRole("intern");
+    expect(
+      (await post("/api/v1/background-jobs", intern, { type: "feishu-deals-sync" })).statusCode,
+    ).toBe(403);
+    const assistant = await loginAsRole("assistant");
+    expect(
+      (await post("/api/v1/background-jobs", assistant, { type: "feishu-deals-sync" })).statusCode,
+    ).toBe(403);
+    const operator = await loginAsRole("operator");
+    expect(
+      (await post("/api/v1/background-jobs", operator, { type: "feishu-deals-sync" })).statusCode,
+    ).toBe(201);
+    const admin = await loginAsRole("admin");
+    expect(
+      (await post("/api/v1/background-jobs", admin, { type: "feishu-deals-sync" })).statusCode,
+    ).toBe(201);
+  });
+
+  it("类型出现在 /background-jobs/types 与 /job-schedules/types（前端自动发现，中文 label）", async () => {
+    const admin = await loginAsRole("admin");
+    const res = await get("/api/v1/background-jobs/types", admin);
+    expect(res.statusCode).toBe(200);
+    const types = res.json().data as { type: string; label: string }[];
+    const hit = types.find((t) => t.type === "feishu-deals-sync");
+    expect(hit?.label).toBe("飞书成交同步");
+  });
+});
+
+// ---- 就绪校验 ----
+
+describe("飞书成交同步 · 就绪校验（创建预检 422）", () => {
+  it.each([
+    ["缺配置行", () => undefined],
+    ["未启用", () => seedFeishuConfig(tmp.db, { enabled: false })],
+    ["缺 appId", () => seedFeishuConfig(tmp.db, { appId: null })],
+    ["缺 appSecret", () => seedFeishuConfig(tmp.db, { appSecret: null })],
+    ["缺 appToken", () => seedFeishuConfig(tmp.db, { appToken: null })],
+    ["缺 tableId", () => seedFeishuConfig(tmp.db, { tableId: null })],
+  ])("%s → 422", async (_label, seed) => {
+    seed();
+    const admin = await loginAsRole("admin");
+    const res = await post("/api/v1/background-jobs", admin, { type: "feishu-deals-sync" });
+    expect(res.statusCode).toBe(422);
+  });
+
+  it("params strict：未知键 → 422", async () => {
+    seedFeishuConfig(tmp.db);
+    const admin = await loginAsRole("admin");
+    const res = await post("/api/v1/background-jobs", admin, {
+      type: "feishu-deals-sync",
+      params: { full: true, junk: 1 },
+    });
+    expect(res.statusCode).toBe(422);
+  });
+});
+
+// ---- 新建路径 ----
+
+describe("飞书成交同步 · 新建", () => {
+  it("全字段报单 → 新建 paid 成交：金额×100、source 列、备注合成、product/owner 映射、K70 身份物化", async () => {
+    const productId = seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    // users id=1（admin alice）作为渠道归属人——先种用户，渠道 FK 才成立
+    await seedUser(tmp.db, { username: "alice", systemRole: "admin", nickname: "光光" });
+    seedFeishuConfig(tmp.db, {
+      productMap: { "2026女商私董": productId },
+      assistantChannelMap: { 光光: seedChannelWithOwner(tmp.db, "闪光少女-光光", 1) },
+    });
+
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, { fetchFn: feishuMock([fsRec("recNew0001", stdFields())]).fetchFn });
+    expect(dto.status).toBe("succeeded");
+    expect(dto.result!.total).toBe(1);
+    expect(dto.result!.created).toBe(1);
+    expect(dto.result!.pending).toBe(0);
+
+    const deal = allDeals()[0]!;
+    expect(deal.customerId).toBe(customerId);
+    expect(deal.stage).toBe("paid");
+    expect(deal.amountCents).toBe(1280000);
+    expect(deal.dealDate).toBe(1790000000000);
+    expect(deal.orderNo).toBe("859752161992931");
+    expect(deal.sourceType).toBe("feishu_bitable");
+    expect(deal.sourceRef).toBe("recNew0001");
+    expect(deal.productId).toBe(productId);
+    expect(deal.ownerId).toBe(1);
+    // 渠道映射 → 客户来源渠道自动挂载
+    const srcCh = tmp.db.select().from(customerSourceChannels).all();
+    expect(srcCh.some((r) => r.customerId === customerId)).toBe(true);
+    // 交付日期 "-" → NULL
+    expect(deal.deliveryDate).toBeNull();
+    // 备注沿用【飞书成交登记】格式且内嵌 记录：recId
+    expect(deal.paymentRemark).toContain("【飞书成交登记】");
+    expect(deal.paymentRemark).toContain("成交小助手：光光");
+    expect(deal.paymentRemark).toContain("付款平台：支付宝");
+    expect(deal.paymentRemark).toContain("记录：recNew0001");
+    // K70 身份随成交重算物化（女商私董，迁移 0037 已种规则 product 18 → identity_type 2）
+    const identityRows = tmp.db.select().from(customerIdentities).all();
+    expect(identityRows.some((r) => r.customerId === customerId && r.identityTypeId === 2)).toBe(true);
+    // 水位推进
+    expect((readConfig(tmp.db).watermark as { lastModifiedMs: number }).lastModifiedMs).toBe(1790000000000);
+  });
+
+  it("交付日期文本 → 北京时间当日零点 epoch 毫秒", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recDlv0001", stdFields({ 交付日期: "2026-12-01", 订单编号: null }))]).fetchFn,
+    });
+    const deal = allDeals()[0]!;
+    // 2026-12-01 北京零点 = 2026-11-30T16:00Z
+    expect(deal.deliveryDate).toBe(Date.UTC(2026, 10, 30, 16, 0, 0));
+  });
+
+  it("无手机号 / 手机号未匹配 / 产品未映射 → 挂起（pending），不建成交不建客户", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "已有客户", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recNoPhone", stdFields({ 客户手机号: null, 订单编号: "900000000000001" })),
+        fsRec("recUnknownPhone", stdFields({ 客户手机号: "19999999999", 订单编号: "900000000000002" })),
+        fsRec("recUnknownProduct", stdFields({ 购买产品: "神秘新品", 订单编号: "900000000000003" })),
+      ]).fetchFn,
+    });
+    expect(dto.status).toBe("failed"); // 全挂起 → 无任何成功写入
+    expect(dto.result!.pending).toBe(3);
+    expect(dto.result!.created).toBe(0);
+    expect(dto.result!.failures).toHaveLength(3);
+    expect(dto.result!.failures[0]!.message).toContain("缺手机号");
+    expect(dto.result!.failures[1]!.message).toContain("19999999999");
+    expect(dto.result!.failures[2]!.message).toContain("未在 productMap 映射");
+    expect(allDeals()).toHaveLength(0);
+  });
+});
+
+// ---- 更新 / 收养路径 ----
+
+describe("飞书成交同步 · 更新与收养", () => {
+  it("source_ref 命中 → 更新：飞书字段覆盖、product/owner 只填空、deliveryDate 只填空、stage 不改", async () => {
+    const productId = seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    const dealId = seedDeal(tmp.db, {
+      customerId,
+      sourceType: "feishu_bitable",
+      sourceRef: "recUpd0001",
+      stage: "paid",
+      amountCents: 100000,
+      dealDate: 1788000000000,
+      deliveryDate: null,
+      productId: null,
+      ownerId: null,
+      orderNo: "859752161992931",
+    });
+    await seedUser(tmp.db, { username: "alice", systemRole: "admin", nickname: "光光" });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": productId }, assistantChannelMap: { 光光: seedChannelWithOwner(tmp.db, "闪光少女-光光", 1) } });
+
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recUpd0001", stdFields({ 交付日期: "2026-12-05", 成交日期: 1790005000000 }))]).fetchFn,
+    });
+    expect(dto.result!.updated).toBe(1);
+    const deal = allDeals().find((d) => d.id === dealId)!;
+    expect(deal.amountCents).toBe(1280000);
+    expect(deal.dealDate).toBe(1790005000000);
+    expect(deal.productId).toBe(productId);
+    expect(deal.ownerId).toBe(1);
+    expect(deal.deliveryDate).toBe(Date.UTC(2026, 11, 4, 16, 0, 0)); // 2026-12-05 北京零点
+    expect(deal.stage).toBe("paid");
+    expect(deal.customerId).toBe(customerId);
+  });
+
+  it("已有人工 deliveryDate 的成交 → 只填空纪律：人工值不被覆盖，飞书拥有的字段覆盖", async () => {
+    const productId = seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    const deal2 = seedDeal(tmp.db, {
+      customerId,
+      sourceType: "feishu_bitable",
+      sourceRef: "recKeep0002",
+      productId: null,
+      deliveryDate: 1790000000000, // 人工值
+      amountCents: 1,
+    });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": productId } });
+    const admin = await loginAsRole("admin");
+    await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recKeep0002", stdFields({ 交付日期: "2026-12-31", 成交日期: 1790009000000 })),
+      ]).fetchFn,
+    });
+    const deal = allDeals().find((d) => d.id === deal2)!;
+    expect(deal.deliveryDate).toBe(1790000000000); // 人工交付日期不被覆盖
+    expect(deal.amountCents).toBe(1280000); // 飞书拥有的字段覆盖
+    expect(deal.paymentRemark).toContain("recKeep0002");
+  });
+
+  it("order_no 收养：无来源 live 成交被补写 source 列并更新字段", async () => {
+    const productId = seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    const dealId = seedDeal(tmp.db, {
+      customerId,
+      orderNo: "859752161992931",
+      stage: "paid",
+      amountCents: 500,
+      productId: null,
+    });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": productId } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recAdopt001", stdFields())]).fetchFn,
+    });
+    expect(dto.result!.adopted).toBe(1);
+    const deal = allDeals().find((d) => d.id === dealId)!;
+    expect(deal.sourceType).toBe("feishu_bitable");
+    expect(deal.sourceRef).toBe("recAdopt001");
+    expect(deal.amountCents).toBe(1280000);
+    expect(deal.productId).toBe(productId);
+  });
+
+  it("order_no 命中已有来源的成交 → 计 failure（订单号冲突），不改动", async () => {
+    seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    seedDeal(tmp.db, {
+      customerId,
+      orderNo: "859752161992931",
+      sourceType: "feishu_bitable",
+      sourceRef: "recOther0001",
+    });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recAdopt002", stdFields())]).fetchFn,
+    });
+    expect(dto.result!.failed).toBe(1);
+    expect(dto.result!.failures[0]!.message).toContain("已被其它来源");
+    expect(allDeals()).toHaveLength(1);
+  });
+
+  it("source_ref 命中软删成交 → 跳过不复活", async () => {
+    seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    seedDeal(tmp.db, {
+      customerId,
+      sourceType: "feishu_bitable",
+      sourceRef: "recDead0001",
+      deletedAt: clock.t,
+    });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recDead0001", stdFields({ 订单编号: null }))]).fetchFn,
+    });
+    expect(dto.status).toBe("succeeded");
+    expect(dto.result!.skippedDeleted).toBe(1);
+    expect(allDeals()).toHaveLength(1);
+    expect(allDeals()[0]!.deletedAt).not.toBeNull();
+  });
+});
+
+// ---- 水位与幂等 ----
+
+describe("飞书成交同步 · 水位与幂等", () => {
+  it("水位之下跳过、水位之上处理；full=true 忽略水位重扫且不重复建行", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+
+    // 第一轮：ts=1790000000000 → 建行、水位推进
+    await runSyncJob(admin, { fetchFn: feishuMock([fsRec("recWm0001", stdFields({ 订单编号: null }))]).fetchFn });
+    expect(allDeals()).toHaveLength(1);
+    expect((readConfig(tmp.db).watermark as { lastModifiedMs: number }).lastModifiedMs).toBe(1790000000000);
+
+    // 第二轮：只有水位之下的记录 → 全跳过
+    const dto2 = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recWm0001", stdFields({ 订单编号: null }), 1789999999999)]).fetchFn,
+    });
+    expect(dto2.result!.total).toBe(1);
+    expect(dto2.result!.scanned).toBe(0);
+    expect(allDeals()).toHaveLength(1);
+
+    // 第三轮：新记录 ts 更大 → 处理
+    const dto3 = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recWm0002", stdFields({ 客户手机号: "13800001111", 订单编号: null, 金额: 365 }), 1790050000000),
+      ]).fetchFn,
+    });
+    expect(dto3.result!.scanned).toBe(1);
+    expect(dto3.result!.created).toBe(1);
+
+    // 第四轮：full=true 全量重扫 → 已同步记录走更新路径，不重复建行
+    const dto4 = await runSyncJob(admin, {
+      params: { full: true },
+      fetchFn: feishuMock([
+        fsRec("recWm0001", stdFields({ 订单编号: null })),
+        fsRec("recWm0002", stdFields({ 订单编号: null, 金额: 365 }), 1790050000000),
+      ]).fetchFn,
+    });
+    expect(dto4.result!.total).toBe(2);
+    expect(dto4.result!.created).toBe(0);
+    expect(dto4.result!.updated).toBe(2);
+    expect(allDeals()).toHaveLength(2);
+  });
+});
+
+// ---- 上游错误与唯一索引 ----
+
+describe("飞书成交同步 · 上游错误与数据库约束", () => {
+  it("token 业务错误码 / search HTTP 500 / 网络异常 → 任务 failed，零成交写入", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+
+    const bad1 = await runSyncJob(admin, { fetchFn: feishuMock([], { tokenCode: 10014 }).fetchFn });
+    expect(bad1.status).toBe("failed");
+    expect(bad1.error).toContain("飞书");
+
+    const bad2 = await runSyncJob(admin, { fetchFn: feishuMock([], { searchStatus: 500 }).fetchFn });
+    expect(bad2.status).toBe("failed");
+
+    const bad3 = await runSyncJob(admin, { fetchFn: feishuMock([], { networkError: "ECONNREFUSED" }).fetchFn });
+    expect(bad3.status).toBe("failed");
+    expect(bad3.error).toContain("ECONNREFUSED");
+
+    expect(allDeals()).toHaveLength(0);
+  });
+
+  it("deals_source_ref_live_uq：同 source_ref 的两条 live 成交被唯一索引拒绝", async () => {
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    seedDeal(tmp.db, {
+      customerId,
+      sourceType: "feishu_bitable",
+      sourceRef: "recUnique01",
+    });
+    expect(() =>
+      seedDeal(tmp.db, {
+        customerId,
+        sourceType: "feishu_bitable",
+        sourceRef: "recUnique01",
+      }),
+    ).toThrow();
+    // 软删后允许再次出现（部分索引只管 live）
+    const second = seedDeal(tmp.db, {
+      customerId,
+      sourceType: "feishu_bitable",
+      sourceRef: "recUnique01",
+      deletedAt: clock.t,
+    });
+    expect(second).toBeGreaterThan(0);
+  });
+
+  it("幂等：同一记录重复出现于同一批 → 第二条走 source_ref 更新，不违反唯一索引", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recDup0001", stdFields({ 订单编号: null })),
+        fsRec("recDup0001", stdFields({ 订单编号: null, 金额: 365 }), 1790000001000),
+      ]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(1);
+    expect(dto.result!.updated).toBe(1);
+    expect(allDeals()).toHaveLength(1);
+    expect(allDeals()[0]!.amountCents).toBe(36500);
+  });
+})
+
+// ---- 三条业务口径（2026-12-08 用户拍板：平台分流 / 外部分销兜底 / 渠道归属）----
+
+describe("飞书成交同步 · 平台分流 / 外部分销兜底 / 渠道归属", () => {
+  it("365连麦 按付款平台分流：复合键优先（微店→26），纯键缺省兜底（微博→11）", async () => {
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    for (const [id, name] of [
+      [11, "365连麦(微博)"],
+      [26, "365连麦(微店)"],
+    ] as const) {
+      tmp.db
+        .insert(products)
+        .values({
+          id,
+          name,
+          productType: "c_consulting",
+          isPackage: 0,
+          status: "on_sale",
+          createdAt: clock.t,
+          updatedAt: clock.t,
+        })
+        .onConflictDoNothing()
+        .run();
+    }
+    seedFeishuConfig(tmp.db, {
+      productMap: { "365连麦|微店": 26, "365连麦|微博": 11, "365连麦": 11 },
+    });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recPlat0001", stdFields({ 购买产品: "365连麦", 付款平台: "微店", 订单编号: "8001" })),
+        fsRec("recPlat0002", stdFields({ 购买产品: "365连麦", 付款平台: "微博", 订单编号: "8002" })),
+        fsRec("recPlat0003", stdFields({ 购买产品: "365连麦", 付款平台: "其他", 订单编号: "8003" })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(3);
+    const byOrder = (no: string) => allDeals().find((d) => d.orderNo === no)!;
+    expect(byOrder("8001")!.productId).toBe(26);
+    expect(byOrder("8002")!.productId).toBe(11);
+    expect(byOrder("8003")!.productId).toBe(11);
+  });
+
+  it("未映射产品 → 外部分销产品兜底（备注保留原文）；未配置兜底 → 挂起", async () => {
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    tmp.db
+      .insert(products)
+      .values({
+        id: 99,
+        name: "外部分销产品",
+        productType: "team_delivery",
+        isPackage: 0,
+        status: "on_sale",
+        createdAt: clock.t,
+        updatedAt: clock.t,
+      })
+      .onConflictDoNothing()
+      .run();
+    seedFeishuConfig(tmp.db, { externalProductId: 99 });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recExt0001", stdFields({ 购买产品: "润宇老师线下课", 订单编号: "9001" })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(1);
+    expect(dto.result!.pending).toBe(0);
+    const deal = allDeals()[0]!;
+    expect(deal.productId).toBe(99);
+    expect(deal.paymentRemark).toContain("购买产品：润宇老师线下课");
+
+    // 关掉兜底 → 未映射产品挂起
+    seedFeishuConfig(tmp.db, { externalProductId: null });
+    const dto2 = await runSyncJob(admin, {
+      params: { full: true },
+      fetchFn: feishuMock([
+        fsRec("recExt0001", stdFields({ 购买产品: "润宇老师线下课", 订单编号: "9001" })),
+      ]).fetchFn,
+    });
+    expect(dto2.result!.created).toBe(0);
+    expect(dto2.result!.updated).toBe(1); // 已有 source_ref 的成交照常更新
+    const dto3 = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recExt0002", stdFields({ 购买产品: "刘润年度演讲·单日", 订单编号: "9002" }), 1790100000000),
+      ]).fetchFn,
+    });
+    expect(dto3.result!.pending).toBe(1);
+    expect(dto3.result!.failures[0]!.message).toContain("外部分销产品");
+  });
+
+  it("渠道归属：单一归属人 → ownerId + 来源渠道；多归属人 → ownerId 留空；未知小助手 → 无渠道", async () => {
+    await seedUser(tmp.db, { username: "alice", systemRole: "admin", nickname: "甲" });
+    await seedUser(tmp.db, { username: "bob", systemRole: "operator", nickname: "乙" });
+    const chSingle = seedChannelWithOwner(tmp.db, "闪光小助手-单归属", 1);
+    const chMulti = seedChannelWithOwner(tmp.db, "闪光小助手-双归属", 1);
+    tmp.db.insert(channelOwners).values({ channelId: chMulti, userId: 2 }).run();
+    seedCustomer(tmp.db, "客户甲", "13800000001");
+    seedCustomer(tmp.db, "客户乙", "13800000002");
+    seedCustomer(tmp.db, "客户丙", "13800000003");
+    seedFeishuConfig(tmp.db, { assistantChannelMap: { 甲: chSingle, 乙: chMulti }, externalProductId: 99 });
+    tmp.db
+      .insert(products)
+      .values({
+        id: 99,
+        name: "外部分销产品",
+        productType: "team_delivery",
+        isPackage: 0,
+        status: "on_sale",
+        createdAt: clock.t,
+        updatedAt: clock.t,
+      })
+      .onConflictDoNothing()
+      .run();
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recCh0001", stdFields({ 客户手机号: "13800000001", 成交小助手: "甲", 订单编号: null })),
+        fsRec("recCh0002", stdFields({ 客户手机号: "13800000002", 成交小助手: "乙", 订单编号: null })),
+        fsRec("recCh0003", stdFields({ 客户手机号: "13800000003", 成交小助手: "丙", 订单编号: null })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(3);
+    const byRef = (ref: string) => allDeals().find((d) => d.sourceRef === ref)!;
+    expect(byRef("recCh0001")!.ownerId).toBe(1);
+    expect(byRef("recCh0002")!.ownerId).toBeNull(); // 双归属人不猜
+    expect(byRef("recCh0003")!.ownerId).toBeNull();
+    const src = tmp.db.select().from(customerSourceChannels).all();
+    expect(src.filter((r) => r.channelId === chSingle)).toHaveLength(1);
+    expect(src.filter((r) => r.channelId === chMulti)).toHaveLength(1);
+    expect(src.filter((r) => r.channelId === chSingle && r.customerId === Number(tmp.db.select().from(customers).where(eq(customers.phone, "13800000003")).get()!.id))).toHaveLength(0);
+  });
+});

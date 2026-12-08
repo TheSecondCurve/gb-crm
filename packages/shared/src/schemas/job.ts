@@ -52,6 +52,17 @@ export const miniprogramSyncJobParamsSchema = z
   .strict();
 export type MiniprogramSyncJobParams = z.infer<typeof miniprogramSyncJobParamsSchema>;
 
+/**
+ * K72 飞书成交同步任务参数：缺省 = 按水位增量；full=true 忽略水位全量重扫
+ * （靠 deals.source_ref / order_no 去重，幂等）。strict 拒绝未知键；连接配置
+ * （appId/appSecret/appToken/tableId/productMap/assistantMap/水印）不在 params，
+ * 存 system_configs code='feishuDealSync'，由任务执行侧读取。
+ */
+export const feishuDealSyncJobParamsSchema = z
+  .object({ full: z.boolean().optional() })
+  .strict();
+export type FeishuDealSyncJobParams = z.infer<typeof feishuDealSyncJobParamsSchema>;
+
 // ---- K52 定时任务：调度定义（cron 表达式 + 任务类型 + params + 启停）。仅 admin 维护（ACL jobSchedules）----
 // 调度器把到期 next_run_at 物化成 background_jobs（trigger='scheduled'）行；执行器无感知。
 
