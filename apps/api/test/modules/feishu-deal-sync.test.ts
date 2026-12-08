@@ -242,6 +242,8 @@ interface SyncJobDto {
     created: number;
     updated: number;
     adopted: number;
+    unchanged: number;
+    customersCreated: number;
     pending: number;
     skippedDeleted: number;
     failed: number;
@@ -407,26 +409,67 @@ describe("飞书成交同步 · 新建", () => {
     expect(deal.deliveryDate).toBe(Date.UTC(2026, 10, 30, 16, 0, 0));
   });
 
-  it("无手机号 / 手机号未匹配 / 产品未映射 → 挂起（pending），不建成交不建客户", async () => {
+  it("无手机号 / 手机号未匹配 → 自动建客户并建成交（customersCreated 计数）", async () => {
     seedProduct18(tmp.db);
-    seedCustomer(tmp.db, "已有客户", "13800001111");
+    const known = seedCustomer(tmp.db, "已有客户", "13800001111");
+    void known;
     seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
     const admin = await loginAsRole("admin");
     const dto = await runSyncJob(admin, {
       fetchFn: feishuMock([
         fsRec("recNoPhone", stdFields({ 客户手机号: null, 订单编号: "900000000000001" })),
         fsRec("recUnknownPhone", stdFields({ 客户手机号: "19999999999", 订单编号: "900000000000002" })),
+      ]).fetchFn,
+    });
+    expect(dto.status).toBe("succeeded");
+    expect(dto.result!.created).toBe(2);
+    // 昵称梯子去重：第一条建档「小璇」，第二条昵称精确命中首条档案复用（不再建第二份）
+    expect(dto.result!.customersCreated).toBe(1);
+    expect(dto.result!.pending).toBe(0);
+    expect(allDeals()).toHaveLength(2);
+    const xiaoXuan = tmp.db.select().from(customers).all().filter((c) => c.nickname === "小璇");
+    expect(xiaoXuan).toHaveLength(1);
+    const dealA = allDeals().find((d) => d.orderNo === "900000000000001")!;
+    const dealB = allDeals().find((d) => d.orderNo === "900000000000002")!;
+    expect(dealA.customerId).toBe(xiaoXuan[0]!.id);
+    expect(dealB.customerId).toBe(xiaoXuan[0]!.id);
+  });
+
+  it("产品未映射且未配置兜底 → 挂起（新建路径），不建客户不建成交", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "已有客户", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: {} });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
         fsRec("recUnknownProduct", stdFields({ 购买产品: "神秘新品", 订单编号: "900000000000003" })),
       ]).fetchFn,
     });
-    expect(dto.status).toBe("failed"); // 全挂起 → 无任何成功写入
-    expect(dto.result!.pending).toBe(3);
-    expect(dto.result!.created).toBe(0);
-    expect(dto.result!.failures).toHaveLength(3);
-    expect(dto.result!.failures[0]!.message).toContain("缺手机号");
-    expect(dto.result!.failures[1]!.message).toContain("19999999999");
-    expect(dto.result!.failures[2]!.message).toContain("未在 productMap 映射");
+    expect(dto.status).toBe("failed");
+    expect(dto.result!.pending).toBe(1);
+    expect(dto.result!.failures[0]!.message).toContain("未在 productMap 映射");
     expect(allDeals()).toHaveLength(0);
+    expect(tmp.db.select().from(customers).all().filter((c) => c.nickname === "小璇")).toHaveLength(0);
+  });
+
+  it("已同步成交的记录缺手机号 → 走 source_ref 更新路径，不再因客户解析挂起", async () => {
+    const productId = seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    seedDeal(tmp.db, {
+      customerId,
+      sourceType: "feishu_bitable",
+      sourceRef: "recNoPhUpd1",
+      amountCents: 1,
+    });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": productId } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recNoPhUpd1", stdFields({ 客户手机号: null, 成交日期: 1790006000000, 订单编号: null })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.updated).toBe(1);
+    expect(dto.result!.pending).toBe(0);
   });
 });
 
@@ -618,11 +661,12 @@ describe("飞书成交同步 · 水位与幂等", () => {
     const after = allDeals()[0]!;
     expect(after.amountCents).toBe(36500);
     expect(after.updatedAt).toBeGreaterThan(before.updatedAt);
-    // 缺手机号的挂起记录：不推进水位 → 下轮（水位内）仍会被重试
+    // 昵称精确命中已种客户 → 绑定建单（客户不重建）；挂起行由多候选路径负责
     const dto3 = await runSyncJob(admin, {
       fetchFn: feishuMock([fsRec("recPend0001", stdFields({ 客户手机号: null, 订单编号: null }), 1790010000000)]).fetchFn,
     });
-    expect(dto3.result!.pending).toBe(1);
+    expect(dto3.result!.created).toBe(1);
+    expect(dto3.result!.customersCreated).toBe(0);
   });
 });
 
@@ -820,5 +864,97 @@ describe("飞书成交同步 · 平台分流 / 外部分销兜底 / 渠道归属
     expect(src.filter((r) => r.channelId === chSingle)).toHaveLength(1);
     expect(src.filter((r) => r.channelId === chMulti)).toHaveLength(1);
     expect(src.filter((r) => r.channelId === chSingle && r.customerId === Number(tmp.db.select().from(customers).where(eq(customers.phone, "13800000003")).get()!.id))).toHaveLength(0);
+  });
+});
+
+// ---- 客户三级匹配梯子（2026-12-09 拍板：模糊匹配 → 落空自动建客）----
+
+describe("飞书成交同步 · 客户匹配梯子", () => {
+  it("昵称精确唯一命中 → 绑定已有客户，不新建", async () => {
+    seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recBind0001", stdFields({ 客户手机号: null, 订单编号: null }))]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(1);
+    expect(dto.result!.customersCreated).toBe(0);
+    expect(allDeals()[0]!.customerId).toBe(customerId);
+  });
+
+  it("昵称多候选 → 挂起并附候选列表", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "111");
+    seedCustomer(tmp.db, "小璇", "222");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recAmb0001", stdFields({ 客户手机号: null, 订单编号: null }))]).fetchFn,
+    });
+    expect(dto.result!.pending).toBe(1);
+    expect(dto.result!.failures[0]!.message).toContain("多个候选");
+    expect(dto.result!.failures[0]!.message).toContain("小璇");
+    expect(allDeals()).toHaveLength(0);
+  });
+
+  it("客户姓名（real_name）精确唯一命中 → 绑定", async () => {
+    seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "昵称随便", null);
+    tmp.db
+      .update(customers)
+      .set({ realName: "王秀兰" })
+      .where(eq(customers.id, customerId))
+      .run();
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recReal001", stdFields({ 客户昵称: "完全不同的昵称", 客户姓名: "王秀兰", 客户手机号: null, 订单编号: null })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(1);
+    expect(dto.result!.customersCreated).toBe(0);
+    expect(allDeals()[0]!.customerId).toBe(customerId);
+  });
+
+  it("子串唯一命中（记录名 ⊂ 档案名）→ 绑定；单字符不做子串匹配", async () => {
+    seedProduct18(tmp.db);
+    const customerId = seedCustomer(tmp.db, "小璇同学在杭州", null);
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recSub0001", stdFields({ 客户手机号: null, 客户昵称: "小璇同学", 订单编号: null }))]).fetchFn,
+    });
+    expect(dto.result!.created).toBe(1);
+    expect(dto.result!.customersCreated).toBe(0);
+    expect(allDeals()[0]!.customerId).toBe(customerId);
+
+    // 单字符昵称（长度 1）不参与子串匹配 → 落空自动建客
+    const dto2 = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recSub0002", stdFields({ 客户手机号: null, 客户昵称: "璇", 订单编号: null }), 1790000001000),
+      ]).fetchFn,
+    });
+    expect(dto2.result!.created).toBe(1);
+    expect(dto2.result!.customersCreated).toBe(1);
+    const created = tmp.db.select().from(customers).all().find((c) => c.nickname === "璇")!;
+    expect(allDeals().find((d) => d.sourceRef === "recSub0002")!.customerId).toBe(created.id);
+  });
+
+  it("重跑幂等：同记录命中已同步成交 → unchanged，客户不重复建档", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const cfg = { fetchFn: feishuMock([fsRec("recIdem001", stdFields({ 客户手机号: null, 订单编号: null }))]).fetchFn };
+    await runSyncJob(admin, cfg);
+    const dto2 = await runSyncJob(admin, { ...cfg, params: { full: true } });
+    expect(dto2.result!.unchanged).toBe(1);
+    expect(dto2.result!.created).toBe(0);
+    expect(dto2.result!.customersCreated).toBe(0);
+    const xiaoXuan = tmp.db.select().from(customers).all().filter((c) => c.nickname === "小璇");
+    expect(xiaoXuan).toHaveLength(1);
+    expect(allDeals()).toHaveLength(1);
   });
 });

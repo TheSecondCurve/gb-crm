@@ -1,7 +1,7 @@
 // K72 飞书成交同步的专用写入/查询（deals/repo 之外的增量）：
 // 同步场景无 OCC（任务单写者，更新走读改写）、join 行只追加，故单列本文件。
 // 匹配纪律：source_ref 精确（含软删，命中软删跳过不复活）→ order_no（live，无 source 才收养）。
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 
 import type { Db } from "../../db/client.js";
 import { channelOwners, customers, customerSourceChannels, deals } from "../../db/schema.js";
@@ -57,4 +57,44 @@ export function ensureCustomerSourceChannel(db: Db, customerId: number, channelI
     .values({ customerId, channelId })
     .onConflictDoNothing()
     .run();
+}
+
+// ---- K72 客户三级模糊匹配（手机号 → 精确昵称/姓名 → 子串），全部只看 live 行 ----
+
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (m) => "\\" + m);
+}
+
+/** 精确：nickname 或 real_name 等值 */
+export function findLiveCustomersByExactName(db: Db, name: string): CustomerRow[] {
+  return db
+    .select()
+    .from(customers)
+    .where(
+      and(
+        or(eq(customers.nickname, name), eq(customers.realName, name)),
+        isNull(customers.deletedAt),
+      ),
+    )
+    .orderBy(asc(customers.id))
+    .all();
+}
+
+/** 子串：name 是 nickname / real_name 的子串（记录名 ⊂ 档案名），最小长度 2 由调用方把关 */
+export function findLiveCustomersByNameSubstring(db: Db, name: string): CustomerRow[] {
+  const pattern = `%${escapeLike(name)}%`;
+  return db
+    .select()
+    .from(customers)
+    .where(
+      and(
+        or(
+          sql`${customers.nickname} LIKE ${pattern} ESCAPE '\\'`,
+          sql`${customers.realName} LIKE ${pattern} ESCAPE '\\'`,
+        ),
+        isNull(customers.deletedAt),
+      ),
+    )
+    .orderBy(asc(customers.id))
+    .all();
 }
