@@ -2,6 +2,7 @@
 // 新增任务类型只需在此注册（未来定时任务也是同一套 type，只是 trigger='scheduled'）。
 import {
   bulkTagJobParamsSchema,
+  feishuDealSyncJobParamsSchema,
   materialAiEnrichJobParamsSchema,
   materialMetaBackfillJobParamsSchema,
   miniprogramSyncJobParamsSchema,
@@ -18,6 +19,8 @@ import { runMaterialMetaBackfillJob } from "../materials/backfill.js";
 import { enrichMaterial, isAssetsLlmReady } from "../materials/enrich.js";
 import { runSignalExtractJob } from "../insights/extract.js";
 import { isLlmReady } from "../insights/repo.js";
+import { assertFeishuDealSyncReady } from "../feishu-deal-sync/config.js";
+import { runFeishuDealSyncJob } from "../feishu-deal-sync/sync.js";
 import { assertMiniprogramSyncReady } from "../miniprogram-sync/config.js";
 import { runMiniprogramSyncJob } from "../miniprogram-sync/sync.js";
 import { runDbBackup, type DbBackupJobResult, uploadBackupToS3 } from "./backup.js";export interface JobProgress {
@@ -180,6 +183,39 @@ export const JOB_TYPES: Record<string, JobTypeDef> = {
       const succeeded = result.created + result.linked + result.filled;
       const status =
         result.failed === 0 ? "succeeded" : succeeded > 0 ? "partial" : "failed";
+      ctx.finish(status, { result });
+    },
+  },
+  // K72 飞书成交同步：CRM 侧拉模式——经飞书开放平台 bitable records/search 全量拉
+  // 「成交登记总表」，按 last_modified_time 水位跳过未变更行，upsert 进 deals
+  // （source_ref 结构化 1:1 → order_no 收养 → 新建 stage=paid；客户只按手机号匹配，
+  //  匹配不上挂起绝不自动建客户；产品经 productMap 归一；飞书拥有金额/日期/订单号/备注，
+  //  productId/ownerId 只填空，deliveryDate 只填空不碰 K71 协调）。
+  // 连接配置在 system_configs code='feishuDealSync'（含水印），创建/执行两侧都校验就绪。
+  // params：full=true 忽略水位全量重扫（幂等）；缺省增量。日常由「定时任务」配 cron 调度。
+  "feishu-deals-sync": {
+    label: "飞书成交同步",
+    requiredPermission: { resource: "deals", action: "create" },
+    paramsSchema: feishuDealSyncJobParamsSchema,
+    validate: (db) => {
+      assertFeishuDealSyncReady(db);
+    },
+    run: async (ctx, params) => {
+      const result = await runFeishuDealSyncJob(
+        ctx.db,
+        params as { full?: boolean },
+        ctx.audit,
+        { fetchFn: ctx.fetchFn, isCancelled: ctx.isCancelled, onProgress: ctx.reportProgress },
+      );
+      if (result.cancelled) {
+        ctx.finish("cancelled", { result });
+        return;
+      }
+      const succeeded = result.created + result.updated + result.adopted;
+      let status: "succeeded" | "partial" | "failed";
+      if (result.failed === 0 && result.pending === 0) status = "succeeded";
+      else if (succeeded > 0 || result.skippedDeleted > 0) status = "partial";
+      else status = "failed";
       ctx.finish(status, { result });
     },
   },
