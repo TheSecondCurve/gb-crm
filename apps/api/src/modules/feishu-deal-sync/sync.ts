@@ -236,10 +236,18 @@ function resolveProduct(
 function resolveOwnerViaChannel(
   db: Db,
   assistant: string | null,
-  assistantChannelMap: Record<string, number>,
+  cfg: Pick<ReadyFeishuDealSyncConfig, "assistantUserMap" | "assistantChannelMap">,
 ): { ownerId: number | null; channelId: number | null } {
   if (!assistant) return { ownerId: null, channelId: null };
-  const channelId = assistantChannelMap[assistant];
+  // 直配用户：报单里写的是团队成员本名（如 小胖/气球/登登/慢持）
+  const directUser = cfg.assistantUserMap[assistant];
+  if (directUser !== undefined) {
+    return findLiveUserIds(db, [directUser]).has(directUser)
+      ? { ownerId: directUser, channelId: null }
+      : { ownerId: null, channelId: null };
+  }
+  // 渠道号：报单里写的是助手号昵称 → 渠道 → channel_owners 归属人
+  const channelId = cfg.assistantChannelMap[assistant];
   if (channelId === undefined) return { ownerId: null, channelId: null };
   const ownerIds = findChannelOwnerIds(db, channelId);
   const ownerId =
@@ -319,7 +327,7 @@ function syncOneRecord(
     pendingMessage = product.pendingMessage;
   }
   const productId = product.productId;
-  const { ownerId, channelId } = resolveOwnerViaChannel(db, rec.assistant, cfg.assistantChannelMap);
+  const { ownerId, channelId } = resolveOwnerViaChannel(db, rec.assistant, cfg);
   const remark = composeRemark(rec);
 
   if (pendingMessage) return { outcome: "pending", pendingMessage };
