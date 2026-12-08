@@ -594,8 +594,35 @@ describe("飞书成交同步 · 水位与幂等", () => {
     });
     expect(dto4.result!.total).toBe(2);
     expect(dto4.result!.created).toBe(0);
-    expect(dto4.result!.updated).toBe(2);
+    expect(dto4.result!.unchanged).toBe(2); // 值未变 → 零写入
+    expect(dto4.result!.updated).toBe(0);
     expect(allDeals()).toHaveLength(2);
+  });
+
+  it("值发生变化的重扫 → updated 且 updated_at 推进；挂起行不推进水位，下轮自动重试", async () => {
+    seedProduct18(tmp.db);
+    seedCustomer(tmp.db, "小璇", "13800001111");
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+    const dto1 = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recChg0001", stdFields({ 订单编号: null }), 1790000000000)]).fetchFn,
+    });
+    expect(dto1.result!.created).toBe(1);
+    const before = allDeals()[0]!;
+    // 源端金额改了（last_modified_time 更大）→ 更新生效
+    clock.t += 60_000; // 推进 mock 时钟，验证 updated_at 推进
+    const dto2 = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recChg0001", stdFields({ 订单编号: null, 金额: 365 }), 1790009000000)]).fetchFn,
+    });
+    expect(dto2.result!.updated).toBe(1);
+    const after = allDeals()[0]!;
+    expect(after.amountCents).toBe(36500);
+    expect(after.updatedAt).toBeGreaterThan(before.updatedAt);
+    // 缺手机号的挂起记录：不推进水位 → 下轮（水位内）仍会被重试
+    const dto3 = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recPend0001", stdFields({ 客户手机号: null, 订单编号: null }), 1790010000000)]).fetchFn,
+    });
+    expect(dto3.result!.pending).toBe(1);
   });
 });
 
@@ -742,7 +769,8 @@ describe("飞书成交同步 · 平台分流 / 外部分销兜底 / 渠道归属
       ]).fetchFn,
     });
     expect(dto2.result!.created).toBe(0);
-    expect(dto2.result!.updated).toBe(1); // 已有 source_ref 的成交照常更新
+    expect(dto2.result!.unchanged).toBe(1); // 值未变 → 零写入
+    expect(dto2.result!.updated).toBe(0);
     const dto3 = await runSyncJob(admin, {
       fetchFn: feishuMock([
         fsRec("recExt0002", stdFields({ 购买产品: "刘润年度演讲·单日", 订单编号: "9002" }), 1790100000000),

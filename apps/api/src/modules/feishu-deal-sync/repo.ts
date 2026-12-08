@@ -41,28 +41,6 @@ export function findLiveCustomerByPhone(db: Db, phone: string): CustomerRow | un
     .get();
 }
 
-/** 收养：给无来源的 live 成交补 source 两列（带守卫——行须仍 live 且仍无来源） */
-export function adoptDealSource(
-  db: Db,
-  id: number,
-  sourceType: string,
-  sourceRef: string,
-  set: { updatedAt: number; updatedBy: number | null },
-): number {
-  return db
-    .update(deals)
-    .set({ sourceType, sourceRef, ...set })
-    .where(
-      and(
-        eq(deals.id, id),
-        isNull(deals.deletedAt),
-        isNull(deals.sourceType),
-        isNull(deals.sourceRef),
-      ),
-    )
-    .run().changes;
-}
-
 /** 渠道的归属人集合（channel_owners 无审计列、无软删；恰 1 人才可确定归属，0/多人由调用方留空） */
 export function findChannelOwnerIds(db: Db, channelId: number): number[] {
   return db
