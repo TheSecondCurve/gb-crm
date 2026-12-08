@@ -9,6 +9,8 @@
 //   具体是什么产品由合成备注里的「购买产品：原文」标记；未配置且未命中 → 挂起；
 // - assistantChannelMap：「成交小助手」昵称 → channels.id（渠道号）。归属人 = 渠道的
 //   channel_owners（恰好 1 人才用，0/多人留空），同时该渠道挂为客户来源渠道；
+// - assistantUserMap：「成交小助手」昵称 → users.id（直配团队用户，报单里有时写人名
+//   有时写渠道号——两种昵称各自映射，都能归到正确的人；直配不挂来源渠道）；
 // - watermark：记录 last_modified_time 水位（每轮结束回写本行）。
 // 配置无管理 UI（对齐 K64）：admin 经 agent SQL 一次性写入；appSecret 与 LLM apiKey
 // 同级（库文件 chmod 600 + 内网），任何 API 响应不回读本行。
@@ -33,6 +35,7 @@ export interface FeishuDealSyncConfigValue {
   productMap: Record<string, number>;
   externalProductId: number | null;
   assistantChannelMap: Record<string, number>;
+  assistantUserMap: Record<string, number>;
   watermark: FeishuDealSyncWatermark;
 }
 
@@ -95,6 +98,7 @@ export function getFeishuDealSyncConfig(db: Db): FeishuDealSyncConfigValue | und
     productMap: intMap(obj.productMap),
     externalProductId: intOrNull(obj.externalProductId),
     assistantChannelMap: intMap(obj.assistantChannelMap),
+    assistantUserMap: intMap(obj.assistantUserMap),
     watermark: parseWatermark(obj.watermark),
   };
 }
