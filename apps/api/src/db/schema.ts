@@ -402,6 +402,9 @@ export const deals = sqliteTable(
     afterTaxRatio: real("after_tax_ratio"),
     // 成交分成 v2：逐成交分红总比例（0~1，可空；未填回退产品/全局默认）
     commissionRatio: real("commission_ratio"),
+    // K72：外部来源结构化引用（飞书成交同步的绝对 1:1 匹配键；live 行内唯一）
+    sourceType: text("source_type"),
+    sourceRef: text("source_ref"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
     createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
@@ -410,6 +413,9 @@ export const deals = sqliteTable(
   },
   (t) => [
     check("deals_stage_check", sql`"stage" IN ('gift','paid','refunded','closed')`),
+    uniqueIndex("deals_source_ref_live_uq")
+      .on(t.sourceType, t.sourceRef)
+      .where(sql`"source_type" IS NOT NULL AND "source_ref" IS NOT NULL AND "deleted_at" IS NULL`),
     index("deals_customer_id_idx").on(t.customerId),
     index("deals_product_id_idx").on(t.productId),
     index("deals_owner_id_idx").on(t.ownerId),
