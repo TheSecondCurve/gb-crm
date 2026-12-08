@@ -11,6 +11,7 @@
 // - 单行独立事务，坏行跳过计数不中断整批；收养（order_no 命中无来源成交）会补写 source 两列；
 // - 水位推进：成功处理（含挂起/软删跳过）的行推进；意外失败行不推进，下轮自动重试。
 import type { Db } from "../../db/client.js";
+import { deals } from "../../db/schema.js";
 import { createAudit, type AuditContext } from "../../lib/audit.js";
 import { ApiError, unprocessable } from "../../plugins/error-handler.js";
 import { findLiveProductIds, findLiveUserIds, insertDeal, occUpdateDeal } from "../deals/repo.js";
@@ -24,7 +25,6 @@ import {
   type ReadyFeishuDealSyncConfig,
 } from "./config.js";
 import {
-  adoptDealSource,
   ensureCustomerSourceChannel,
   findAnyBySourceRef,
   findChannelOwnerIds,
@@ -53,6 +53,8 @@ export interface FeishuDealSyncJobResult {
   updated: number;
   /** order_no 命中无来源成交并补写 source 列 */
   adopted: number;
+  /** 全量比对后无任何字段变化（bitable search 不回传修改时间，每轮全扫，靠此计数保持零写入） */
+  unchanged: number;
   /** 挂起（客户/产品无法归一，待人工处理；源端修改或 full 重扫自动重试） */
   pending: number;
   skippedDeleted: number;
@@ -275,8 +277,9 @@ function syncOneRecord(
 
     if (byRef) {
       if (byRef.deletedAt !== null) return { outcome: "skippedDeleted" };
-      // 更新：飞书拥有的字段覆盖；productId/ownerId 只填空；deliveryDate 只填空；stage 不改
-      const set: Parameters<typeof occUpdateDeal>[3] = {
+      // 更新：飞书拥有的字段覆盖；productId/ownerId 只填空；deliveryDate 只填空；stage 不改。
+      // 变更检测：与当前行逐键比对，完全一致 → unchanged（零写入，不动 updated_at）
+      const fields: Partial<typeof deals.$inferInsert> = {
         amountCents: rec.amountCents,
         dealDate: rec.dealDateMs,
         orderNo: rec.orderNo,
@@ -286,9 +289,12 @@ function syncOneRecord(
         ...(byRef.deliveryDate === null && rec.deliveryDateMs !== null
           ? { deliveryDate: rec.deliveryDateMs }
           : {}),
-        ...audit,
       };
-      if (occUpdateDeal(tx, byRef.id, byRef.updatedAt, set) === 0) {
+      const changed = (Object.keys(fields) as (keyof typeof fields)[]).some(
+        (k) => JSON.stringify(byRef[k]) !== JSON.stringify(fields[k]),
+      );
+      if (!changed) return { outcome: "unchanged" };
+      if (occUpdateDeal(tx, byRef.id, byRef.updatedAt, { ...fields, ...audit }) === 0) {
         throw unprocessable(`成交#${byRef.id} 更新时发生并发冲突`);
       }
       recomputeCustomerIdentities(tx, [customer.id], ctx);
@@ -299,8 +305,11 @@ function syncOneRecord(
       if (byOrder.hasSource) {
         throw unprocessable(`订单号 ${rec.orderNo} 已被其它来源成交#${byOrder.deal.id} 引用`);
       }
-      // 收养：补 source 两列 + 按同样的所有权语义更新字段
+      // 收养：单次 OCC 写——source 两列 + 所有权语义字段（amountCents/dealDate/paymentRemark 覆盖，
+      // productId/ownerId/deliveryDate 只填空）+ 审计；不拆两次写（先写 source 再 OCC 会撞自己 bump 的 updated_at）
       const set: Parameters<typeof occUpdateDeal>[3] = {
+        sourceType: FEISHU_SOURCE_TYPE,
+        sourceRef: rec.recordId,
         amountCents: rec.amountCents,
         dealDate: rec.dealDateMs,
         paymentRemark: remark,
@@ -311,16 +320,8 @@ function syncOneRecord(
           : {}),
         ...audit,
       };
-      if (
-        adoptDealSource(tx, byOrder.deal.id, FEISHU_SOURCE_TYPE, rec.recordId, {
-          updatedAt: audit.updatedAt,
-          updatedBy: audit.updatedBy,
-        }) === 0
-      ) {
-        throw unprocessable(`成交#${byOrder.deal.id} 收养时发生并发冲突`);
-      }
       if (occUpdateDeal(tx, byOrder.deal.id, byOrder.deal.updatedAt, set) === 0) {
-        throw unprocessable(`成交#${byOrder.deal.id} 更新时发生并发冲突`);
+        throw unprocessable(`成交#${byOrder.deal.id} 收养时发生并发冲突`);
       }
       recomputeCustomerIdentities(tx, [customer.id], ctx);
       return { outcome: "adopted" };
@@ -369,6 +370,7 @@ export async function runFeishuDealSyncJob(
     created: 0,
     updated: 0,
     adopted: 0,
+    unchanged: 0,
     pending: 0,
     skippedDeleted: 0,
     failed: 0,
@@ -415,6 +417,7 @@ export async function runFeishuDealSyncJob(
       if (outcome === "created") result.created += 1;
       else if (outcome === "updated") result.updated += 1;
       else if (outcome === "adopted") result.adopted += 1;
+      else if (outcome === "unchanged") result.unchanged += 1;
       else if (outcome === "pending") {
         result.pending += 1;
         pushFailure(result, {
