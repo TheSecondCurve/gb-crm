@@ -1,10 +1,12 @@
+import type { GridRowVersion, GridRowVersionValue } from "./types";
+
 /**
  * 行内 PATCH 队列（design.md §7.6 / §8 / K8 / K24）。
  *
  * 与框架无关的纯 TS：DataGrid 之外也可单测。核心约束：
  * - 每行一条队列，禁止对同一行并行 PATCH；
  * - enqueue 时 pending 按 mergeKernel 合并（同键后者赢）；
- * - 每次 PATCH 带上一次 200 的 updatedAt（行级 OCC）；
+ * - 默认每次 PATCH 带上一次 200 的 updatedAt（行级 OCC）；也可注入独立行版本；
  * - 409 → 用响应 data 整行替换、丢弃 pending（本地编辑作废，以服务端为准）。
  */
 
@@ -41,9 +43,13 @@ function isConflict<Row>(err: unknown): err is ConflictLike<Row> {
 }
 
 export interface RowPatchQueueOptions<Row extends { updatedAt: number }> {
-  /** 初始 updatedAt（来自当前行缓存） */
+  /** 初始 updatedAt（来自当前行缓存）；默认版本策略也用它发首个请求 */
   updatedAt: number;
-  /** 真正发请求；body 由队列补上 updatedAt。resolve 完整行（200）。409 时 reject 带 status/data 的错误。 */
+  /** 自定义版本策略；缺省严格保持 { ...patch, updatedAt } 行为 */
+  rowVersion?: GridRowVersion<Row>;
+  /** 自定义策略的首个版本；缺省回退 updatedAt，普通调用无需传 */
+  initialVersion?: GridRowVersionValue;
+  /** 真正发请求；body 由队列补上行版本。resolve 完整行（200）。409 时 reject 带 status/data 的错误。 */
   patchFn: (body: Record<string, unknown>) => Promise<Row>;
   /** 200 合并 / 409 整行替换，都会回调（调用方写 react-query cache） */
   onRow: (row: Row) => void;
@@ -58,8 +64,8 @@ export interface RowPatchQueue {
   enqueue: (patch: Record<string, unknown>) => void;
   /** 等队列排空（debounce 的取消与入队由调用方先做）。resolve 时所有已入队 PATCH 已完结 */
   flush: () => Promise<void>;
-  /** 外部刷新了行（如 GET refetch）且队列空闲时，对齐版本号 */
-  syncUpdatedAt: (updatedAt: number) => void;
+  /** 外部刷新了行（如 GET refetch）且队列空闲时，对齐版本号；自定义策略可同时传 opaque version */
+  syncUpdatedAt: (updatedAt: number, version?: GridRowVersionValue) => void;
   getState: () => RowPatchQueueState;
 }
 
@@ -71,6 +77,7 @@ export function createRowPatchQueue<Row extends { updatedAt: number }>(
     pending: {},
     updatedAt: opts.updatedAt,
   };
+  let version: GridRowVersionValue = opts.rowVersion ? (opts.initialVersion ?? opts.updatedAt) : opts.updatedAt;
   /** 当前这一轮 drain 的 promise；flush 等它 */
   let current: Promise<void> | null = null;
 
@@ -81,13 +88,18 @@ export function createRowPatchQueue<Row extends { updatedAt: number }>(
         const patch = state.pending;
         state.pending = {};
         try {
-          const row = await opts.patchFn({ ...patch, updatedAt: state.updatedAt });
+          const body = opts.rowVersion
+            ? opts.rowVersion.apply({ ...patch }, version)
+            : { ...patch, updatedAt: state.updatedAt };
+          const row = await opts.patchFn(body);
           state.updatedAt = row.updatedAt;
+          version = opts.rowVersion ? opts.rowVersion.get(row) : row.updatedAt;
           opts.onRow(row);
         } catch (err) {
           if (isConflict<Row>(err)) {
             const row = err.data;
             state.updatedAt = row.updatedAt;
+            version = opts.rowVersion ? opts.rowVersion.get(row) : row.updatedAt;
             state.pending = {};
             opts.onRow(row);
             opts.onConflict?.(row);
@@ -115,9 +127,10 @@ export function createRowPatchQueue<Row extends { updatedAt: number }>(
       // enqueue 与 drain 启动在同一同步段内完成，current 必已就位
       if (current) await current;
     },
-    syncUpdatedAt(updatedAt) {
+    syncUpdatedAt(updatedAt, nextVersion) {
       if (!state.inflight && Object.keys(state.pending).length === 0) {
         state.updatedAt = updatedAt;
+        version = opts.rowVersion ? (nextVersion ?? version) : updatedAt;
       }
     },
     getState: () => ({ ...state, pending: { ...state.pending } }),

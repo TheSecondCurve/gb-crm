@@ -31,11 +31,21 @@ export interface GridColumn<Row> {
   relationLoader?: (search: string) => Promise<RelationOption[]>;
   /** 编辑初值；缺省 row[key]。relation 约定返回 number[]，relation-one 返回 number | null */
   getValue?: (row: Row) => unknown;
+  /** 提交前解析值；抛 Error 时中止提交并 toast 其 message */
+  parseValue?: (value: unknown) => unknown;
   /** 只读展示（格式化日期、badge 等）；缺省按值直接渲染 */
   render?: (row: Row) => ReactNode;
   /** 乐观更新如何落到行上；缺省 { ...row, [key]: value }（关系列展示结构不同于此值时用） */
   applyOptimistic?: (row: Row, value: unknown) => Row;
 }
 
-/** 行约束：行级 OCC 需要 updatedAt */
+/** 行约束：默认行级 OCC 需要 updatedAt；自定义 rowVersion 可另用 opaque version */
 export type GridRow = { id: number; updatedAt: number };
+
+export type GridRowVersionValue = number | string;
+
+/** 可插拔行版本：从响应行读取版本，并在下一次 PATCH body 上写入 */
+export interface GridRowVersion<Row> {
+  get: (row: Row) => GridRowVersionValue;
+  apply: (body: Record<string, unknown>, version: GridRowVersionValue) => Record<string, unknown>;
+}

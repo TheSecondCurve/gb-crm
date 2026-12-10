@@ -47,6 +47,59 @@ test("admin：登录 → 客户可见 → 搜索 → 双击改昵称 → 刷新�
   await expect(page.locator('[data-cell$=":nickname"]').first()).toContainText(RENAMED);
 });
 
+test("admin：客户×权益矩阵聚合同名权益，双击修改刷新持久化，宽表客户列固定", async ({ page }) => {
+  await login(page, ADMIN.username, ADMIN.password);
+  const customersResponse = await page.request.get("/api/v1/customers?q=e2e&pageSize=100");
+  expect(customersResponse.ok()).toBe(true);
+  const customersBody = await customersResponse.json();
+  const customer = customersBody.data[0] as { id: number; nickname: string };
+  const title = "e2e矩阵权益";
+  // 故意建两笔同名权益：矩阵必须聚合成一格 5，而不是两行 2 / 3。
+  for (const totalCount of [2, 3]) {
+    const response = await page.request.post("/api/v1/entitlements", {
+      data: { customerId: customer.id, title, totalCount },
+    });
+    expect(response.ok()).toBe(true);
+  }
+  // 构造真实宽表，验证横向滚动而非只断言 class。
+  for (let i = 0; i < 10; i += 1) {
+    const response = await page.request.post("/api/v1/entitlements", {
+      data: { customerId: customer.id, title: `e2e矩阵列${String(i).padStart(2, "0")}`, totalCount: 1 },
+    });
+    expect(response.ok()).toBe(true);
+  }
+
+  await page.goto("/entitlements");
+  await expect(page.getByRole("tab", { name: "权益矩阵" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("columnheader", { name: title, exact: true })).toBeVisible();
+  const key = `entitlement:${encodeURIComponent(title)}`;
+  const cell = page.locator(`[data-cell="${customer.id}:${key}"]`);
+  await expect(cell.locator(".entitlement-matrix-count")).toHaveText("5");
+
+  const saved = page.waitForResponse(
+    (response) => response.url().includes(`/api/v1/entitlements/matrix/${customer.id}`) && response.request().method() === "PATCH",
+  );
+  await cell.dblclick();
+  await cell.locator("input").fill("8");
+  await cell.locator("input").press("Enter");
+  expect((await saved).ok()).toBe(true);
+  await expect(cell.locator(".entitlement-matrix-count")).toHaveText("8");
+  await page.reload();
+  await expect(page.locator(`[data-cell="${customer.id}:${key}"] .entitlement-matrix-count`)).toHaveText("8");
+
+  const scroller = page.locator(".data-grid-scroll");
+  const dimensions = await scroller.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  expect(dimensions.scrollWidth).toBeGreaterThan(dimensions.clientWidth);
+  const customerCell = page.locator(`[data-cell="${customer.id}:customer"]`);
+  const before = (await customerCell.boundingBox())!.x;
+  await scroller.evaluate(async (el) => {
+    el.scrollLeft = el.scrollWidth;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+  const after = (await customerCell.boundingBox())!.x;
+  expect(Math.abs(after - before)).toBeLessThan(2);
+});
+
 test("assistant 登录看不到「团队成员」菜单", async ({ page }) => {
   await login(page, ASSISTANT.username, ASSISTANT.password);
   await expect(page.getByRole("link", { name: "客户信息" })).toBeVisible();
