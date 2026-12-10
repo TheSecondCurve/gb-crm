@@ -9,6 +9,7 @@ import { ToastProvider } from "../src/components/Toast";
 interface Row {
   id: number;
   updatedAt: number;
+  revision: string;
   nickname: string;
   phone: string;
   customerType: string;
@@ -20,6 +21,7 @@ interface Row {
 const row1: Row = {
   id: 1,
   updatedAt: 100,
+  revision: "rev-100",
   nickname: "张三",
   phone: "138",
   customerType: "customer",
@@ -84,29 +86,58 @@ function makePatchRow() {
   return { patchRow, calls, waiters };
 }
 
-function setup(patchRow: PatchFn, rows: Row[] = [row1, row2]) {
+interface SetupOptions {
+  columns?: GridColumn<Row>[];
+  loading?: boolean;
+  rowVersion?: {
+    get: (row: Row) => number | string;
+    apply: (body: Record<string, unknown>, version: number | string) => Record<string, unknown>;
+  };
+}
+
+function setup(patchRow: PatchFn, rows: Row[] = [row1, row2], options: SetupOptions = {}) {
   const seed = { data: rows, meta: { page: 1, pageSize: 25, total: rows.length } };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  function Harness() {
+  function Harness({
+    gridColumns,
+    gridLoading,
+  }: {
+    gridColumns: GridColumn<Row>[];
+    gridLoading?: boolean;
+  }) {
     const { data } = useQuery({
       queryKey: ["rows"],
       queryFn: () => Promise.resolve(seed),
       initialData: seed,
     });
     return (
-      <DataGrid gridId="test-grid" columns={columns} rows={data.data} queryKey={["rows"]} patchRow={patchRow} />
+      <DataGrid
+        gridId="test-grid"
+        columns={gridColumns}
+        rows={data.data}
+        loading={gridLoading}
+        queryKey={["rows"]}
+        patchRow={patchRow}
+        rowVersion={options.rowVersion}
+      />
     );
   }
-  const utils = render(
+  const tree = (gridColumns: GridColumn<Row>[], gridLoading = options.loading) => (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <Harness />
+        <Harness gridColumns={gridColumns} gridLoading={gridLoading} />
       </ToastProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { queryClient, ...utils };
+  const utils = render(tree(options.columns ?? columns));
+  return {
+    queryClient,
+    ...utils,
+    rerenderColumns: (nextColumns: GridColumn<Row>[], nextLoading = options.loading) =>
+      utils.rerender(tree(nextColumns, nextLoading)),
+  };
 }
 
 function cell(rowId: number, colKey: string): HTMLElement {
@@ -140,6 +171,30 @@ describe("DataGrid 选中与进入编辑", () => {
     fireEvent.click(cell(1, "nickname"));
     fireEvent.keyDown(cell(1, "nickname"), { key: "Enter" });
     expect(cellInput(1, "nickname").value).toBe("张三");
+  });
+
+  it("选中格 focus 后按 nearest 滚动到可视区域", () => {
+    const original = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    try {
+      setup(vi.fn<PatchFn>());
+      fireEvent.click(cell(1, "nickname"));
+      expect(document.activeElement).toBe(cell(1, "nickname"));
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    } finally {
+      if (original) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+          configurable: true,
+          value: original,
+        });
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    }
   });
 
   it("editable=false 的格双击无编辑器", () => {
@@ -176,6 +231,46 @@ describe("DataGrid 提交与取消", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(patchRow).toHaveBeenCalledTimes(1);
     expect(patchRow).toHaveBeenCalledWith(1, { nickname: "张三三", updatedAt: 100 });
+  });
+
+  it("parseValue 在乐观更新与入队前转换值", async () => {
+    const { patchRow, calls, waiters } = makePatchRow();
+    const parsedColumns = columns.map((col) =>
+      col.key === "phone" ? { ...col, parseValue: (value: unknown) => String(value).trim() } : col,
+    );
+    const { queryClient } = setup(patchRow, [row1], { columns: parsedColumns });
+
+    fireEvent.doubleClick(cell(1, "phone"));
+    fireEvent.change(cellInput(1, "phone"), { target: { value: "  139000  " } });
+    fireEvent.keyDown(cellInput(1, "phone"), { key: "Tab" });
+
+    expect(calls[0]!.body).toEqual({ phone: "139000", updatedAt: 100 });
+    expect(queryClient.getQueryData<{ data: Row[] }>(["rows"])?.data[0]?.phone).toBe("139000");
+    await act(async () => waiters[0]!.resolve({ ...row1, phone: "139000", updatedAt: 101 }));
+  });
+
+  it("parseValue 抛 Error：toast 错误，不发请求也不乐观更新", async () => {
+    const patchRow = vi.fn<PatchFn>(() => Promise.resolve({ ...row1, updatedAt: 101 }));
+    const parsedColumns = columns.map((col) =>
+      col.key === "phone"
+        ? {
+            ...col,
+            parseValue: () => {
+              throw new Error("手机号格式不正确");
+            },
+          }
+        : col,
+    );
+    const { queryClient } = setup(patchRow, [row1], { columns: parsedColumns });
+
+    fireEvent.doubleClick(cell(1, "phone"));
+    fireEvent.change(cellInput(1, "phone"), { target: { value: "bad" } });
+    fireEvent.keyDown(cellInput(1, "phone"), { key: "Tab" });
+    await act(async () => Promise.resolve());
+
+    expect(screen.getByText("手机号格式不正确")).toBeTruthy();
+    expect(patchRow).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<{ data: Row[] }>(["rows"])?.data[0]?.phone).toBe("138");
   });
 });
 
@@ -296,6 +391,86 @@ describe("DataGrid 键盘导航与行内串行 PATCH（design.md §8）", () => 
   });
 });
 
+describe("DataGrid 可插拔行版本", () => {
+  const rowVersion = {
+    get: (row: Row) => row.revision,
+    apply: (body: Record<string, unknown>, version: number | string) => ({
+      ...body,
+      matrixVersion: version,
+    }),
+  };
+
+  it("连续两格 PATCH 使用 200 响应里的新 opaque version，不写 updatedAt", async () => {
+    const { patchRow, calls, waiters } = makePatchRow();
+    setup(patchRow, [row1], { rowVersion });
+
+    fireEvent.doubleClick(cell(1, "nickname"));
+    fireEvent.change(cellInput(1, "nickname"), { target: { value: "新昵称" } });
+    fireEvent.keyDown(cellInput(1, "nickname"), { key: "Tab" });
+    expect(calls[0]!).toEqual({ id: 1, body: { nickname: "新昵称", matrixVersion: "rev-100" } });
+
+    fireEvent.change(cellInput(1, "phone"), { target: { value: "139000" } });
+    fireEvent.keyDown(cellInput(1, "phone"), { key: "Tab" });
+    expect(patchRow).toHaveBeenCalledTimes(1);
+
+    await act(async () =>
+      waiters[0]!.resolve({ ...row1, nickname: "新昵称", updatedAt: 101, revision: "rev-101" }),
+    );
+    expect(patchRow).toHaveBeenCalledTimes(2);
+    expect(calls[1]!).toEqual({ id: 1, body: { phone: "139000", matrixVersion: "rev-101" } });
+
+    await act(async () =>
+      waiters[1]!.resolve({
+        ...row1,
+        nickname: "新昵称",
+        phone: "139000",
+        updatedAt: 102,
+        revision: "rev-102",
+      }),
+    );
+  });
+
+  it("409 用响应完整行更新 opaque version、丢 pending，后续 PATCH 用冲突版本", async () => {
+    const { patchRow, calls, waiters } = makePatchRow();
+    const { queryClient } = setup(patchRow, [row1], { rowVersion });
+
+    fireEvent.doubleClick(cell(1, "nickname"));
+    fireEvent.change(cellInput(1, "nickname"), { target: { value: "我的" } });
+    fireEvent.keyDown(cellInput(1, "nickname"), { key: "Tab" });
+    fireEvent.change(cellInput(1, "phone"), { target: { value: "丢" } });
+    fireEvent.keyDown(cellInput(1, "phone"), { key: "Tab" });
+
+    const serverRow: Row = {
+      ...row1,
+      nickname: "别人的",
+      phone: "000",
+      updatedAt: 200,
+      revision: "server-rev-9",
+    };
+    await act(async () => waiters[0]!.reject(new ApiError(409, "CONFLICT", "冲突", serverRow)));
+
+    expect(patchRow).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData<{ data: Row[] }>(["rows"])?.data[0]).toEqual(serverRow);
+    expect(screen.getByText("该行已被他人更新")).toBeTruthy();
+
+    fireEvent.change(cell(1, "customerType").querySelector("select")!, {
+      target: { value: "partner" },
+    });
+    expect(calls[1]!).toEqual({
+      id: 1,
+      body: { customerType: "partner", matrixVersion: "server-rev-9" },
+    });
+    await act(async () =>
+      waiters[1]!.resolve({
+        ...serverRow,
+        customerType: "partner",
+        updatedAt: 201,
+        revision: "server-rev-10",
+      }),
+    );
+  });
+});
+
 describe("DataGrid flush / 409 / cache", () => {
   it("unmount：取消 debounce 并立即发出 PATCH", async () => {
     const { patchRow, calls, waiters } = makePatchRow();
@@ -408,6 +583,102 @@ describe("DataGrid 列选择器与状态", () => {
     fireEvent.click(screen.getByRole("button", { name: "列设置" }));
     const checkbox = screen.getByLabelText("昵称");
     expect((checkbox as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("localStorage 缺少首列时仍强制首列可见", () => {
+    localStorage.setItem("gb-crm:datagrid:test-grid:columns", JSON.stringify(["phone"]));
+    setup(vi.fn<PatchFn>(), [row1], { columns: columns.slice(0, 2) });
+    const headers = [...document.querySelectorAll(".data-grid-table th")].map((th) => th.textContent);
+    expect(headers).toEqual(["昵称", "手机号"]);
+  });
+
+  it("动态异步新增列默认可见，且不 remount 丢失编辑态", () => {
+    const baseColumns = columns.slice(0, 2);
+    const { rerenderColumns } = setup(vi.fn<PatchFn>(), [row1], { columns: baseColumns });
+    fireEvent.doubleClick(cell(1, "nickname"));
+    expect(cellInput(1, "nickname")).toBeTruthy();
+
+    rerenderColumns([...baseColumns, columns.find((col) => col.key === "notes")!]);
+
+    const headers = [...document.querySelectorAll(".data-grid-table th")].map((th) => th.textContent);
+    expect(headers).toEqual(["昵称", "手机号", "备注"]);
+    expect(cellInput(1, "nickname")).toBeTruthy();
+  });
+
+  it("旧列明确隐藏后，动态新列仍默认出现", () => {
+    const baseColumns = columns.slice(0, 3);
+    const { rerenderColumns } = setup(vi.fn<PatchFn>(), [row1], { columns: baseColumns });
+    fireEvent.click(screen.getByRole("button", { name: "列设置" }));
+    fireEvent.click(screen.getByLabelText("手机号"));
+
+    rerenderColumns([...baseColumns, columns.find((col) => col.key === "notes")!]);
+
+    const headers = [...document.querySelectorAll(".data-grid-table th")].map((th) => th.textContent);
+    expect(headers).toEqual(["昵称", "类型", "备注"]);
+    const stored = JSON.parse(localStorage.getItem("gb-crm:datagrid:test-grid:columns")!) as string[];
+    expect(stored).toContain("notes");
+    expect(stored).not.toContain("phone");
+  });
+
+  it("初始固定列 loading 不覆盖存储，完整列到达后恢复已隐藏动态列", () => {
+    const fixedColumns = columns.slice(0, 1);
+    const fullColumns = columns.slice(0, 3);
+    const storedKeys = ["nickname", "customerType"]; // phone 是用户明确隐藏的动态旧列
+    localStorage.setItem("gb-crm:datagrid:test-grid:columns", JSON.stringify(storedKeys));
+    const { rerenderColumns } = setup(vi.fn<PatchFn>(), [row1], {
+      columns: fixedColumns,
+      loading: true,
+    });
+
+    expect(localStorage.getItem("gb-crm:datagrid:test-grid:columns")).toBe(JSON.stringify(storedKeys));
+
+    rerenderColumns(fullColumns, false);
+
+    const headers = [...document.querySelectorAll(".data-grid-table th")].map((th) => th.textContent);
+    expect(headers).toEqual(["昵称", "类型"]);
+    expect(JSON.parse(localStorage.getItem("gb-crm:datagrid:test-grid:columns")!)).toEqual(storedKeys);
+  });
+
+  it("首次完整列恢复旧显隐后，之后到来的全新列仍默认可见", () => {
+    const fixedColumns = columns.slice(0, 1);
+    const fullColumns = columns.slice(0, 3);
+    localStorage.setItem(
+      "gb-crm:datagrid:test-grid:columns",
+      JSON.stringify(["nickname", "phone"]), // customerType 隐藏
+    );
+    const { rerenderColumns } = setup(vi.fn<PatchFn>(), [row1], {
+      columns: fixedColumns,
+      loading: true,
+    });
+    rerenderColumns(fullColumns, false);
+
+    rerenderColumns([...fullColumns, columns.find((col) => col.key === "notes")!], false);
+
+    const headers = [...document.querySelectorAll(".data-grid-table th")].map((th) => th.textContent);
+    expect(headers).toEqual(["昵称", "手机号", "备注"]);
+    expect(JSON.parse(localStorage.getItem("gb-crm:datagrid:test-grid:columns")!)).toEqual([
+      "nickname",
+      "phone",
+      "notes",
+    ]);
+  });
+
+  it("columns 移除后清理不存在的可见 key（含 localStorage 陈旧 key）", () => {
+    localStorage.setItem(
+      "gb-crm:datagrid:test-grid:columns",
+      JSON.stringify(["nickname", "phone", "customerType", "removed-before-mount"]),
+    );
+    const baseColumns = columns.slice(0, 3);
+    const { rerenderColumns } = setup(vi.fn<PatchFn>(), [row1], { columns: baseColumns });
+
+    rerenderColumns([baseColumns[0]!, baseColumns[2]!]);
+
+    const headers = [...document.querySelectorAll(".data-grid-table th")].map((th) => th.textContent);
+    expect(headers).toEqual(["昵称", "类型"]);
+    expect(JSON.parse(localStorage.getItem("gb-crm:datagrid:test-grid:columns")!)).toEqual([
+      "nickname",
+      "customerType",
+    ]);
   });
 
   it("空态 .empty 与加载态", () => {

@@ -63,10 +63,11 @@ type ListWhereInput = Pick<
   | "identityKey"
   | "identityStatus"
   | "entitlementStatus"
->;
+> & { customerId?: number };
 
 function listWhere(query: ListWhereInput, now: number): SQL | undefined {
   const conditions: SQL[] = [isNull(customers.deletedAt)];
+  if (query.customerId !== undefined) conditions.push(eq(customers.id, query.customerId));
   const fuzzy = fuzzyWhere(query.q ?? "", SEARCH_COLUMNS, [SEARCH_TAG_NAME]);
   if (fuzzy) conditions.push(fuzzy);
   if (query.customerType !== undefined) {
@@ -124,7 +125,7 @@ function listWhere(query: ListWhereInput, now: number): SQL | undefined {
 
 export function listCustomers(
   db: Db,
-  query: CustomerListQuery,
+  query: CustomerListQuery & { customerId?: number },
   now = Date.now(),
 ): { rows: CustomerRow[]; total: number } {
   const where = listWhere(query, now);

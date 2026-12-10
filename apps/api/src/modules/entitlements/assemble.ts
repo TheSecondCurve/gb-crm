@@ -1,5 +1,7 @@
 // K71 客户权益 DTO 装配（camelCase）。状态与剩余次数按 now 实时推导——与只读视图
 // v_customer_entitlements 的 CASE 表达式同口径（voided > expired > exhausted > active）。
+import { createHash } from "node:crypto";
+
 import type {
   EntitlementEventType,
   EntitlementSource,
@@ -7,6 +9,7 @@ import type {
 } from "@gb-crm/shared";
 
 import type { Db } from "../../db/client.js";
+import type { CustomerRow } from "../customers/repo.js";
 import {
   findCustomerRefs,
   findDealOrderNos,
@@ -183,6 +186,136 @@ export function assembleEntitlements(db: Db, rows: readonly EntitlementRow[], no
       updatedAt: r.updatedAt,
       createdBy: userRef(r.createdBy),
       updatedBy: userRef(r.updatedBy),
+    };
+  });
+}
+
+export interface EntitlementMatrixColumnDto {
+  key: string;
+  title: string;
+}
+
+export interface EntitlementMatrixCellDto {
+  title: string;
+  /** 可用剩余：只汇总 active；过期/作废行的算术剩余不算可用 */
+  remainingCount: number;
+  memberCount: number;
+  totalCount: number;
+  usedCount: number;
+  inactiveRemainingCount: number;
+  nearestExpiresAt: number | null;
+  statuses: EntitlementStatus[];
+  members: EntitlementDto[];
+}
+
+export interface EntitlementMatrixRowDto {
+  id: number;
+  /** 客户自身时间戳；DataGrid 普通行契约。矩阵 OCC 使用独立 version */
+  updatedAt: number;
+  version: string;
+  customer: {
+    id: number;
+    nickname: string;
+    ownerId: number | null;
+    ownerName: string | null;
+  };
+  cells: Record<string, EntitlementMatrixCellDto>;
+}
+
+export function entitlementMatrixColumnKey(title: string): string {
+  return `entitlement:${encodeURIComponent(title)}`;
+}
+
+export function assembleEntitlementMatrixColumns(titles: readonly string[]): EntitlementMatrixColumnDto[] {
+  return titles.map((title) => ({ key: entitlementMatrixColumnKey(title), title }));
+}
+
+/** 聚合版本覆盖该客户全部 live 权益及值；同毫秒写也会因内容变化而换版本。 */
+function matrixVersionOf(rows: readonly EntitlementRow[]): string {
+  const value = rows
+    .slice()
+    .sort((a, b) => a.id - b.id)
+    .map((r) => [
+      r.id,
+      r.updatedAt,
+      r.title,
+      r.totalCount,
+      r.usedCount,
+      r.source,
+      r.dealId,
+      r.productId,
+      r.deliveryTypeId,
+      r.expiresAt,
+      r.note,
+      r.voidedAt,
+      r.voidReason,
+    ]);
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+export function assembleEntitlementMatrixRows(
+  db: Db,
+  customerRows: readonly CustomerRow[],
+  entitlementRows: readonly EntitlementRow[],
+  now: number,
+): EntitlementMatrixRowDto[] {
+  const entitlements = assembleEntitlements(db, entitlementRows, now);
+  const rawByCustomer = new Map<number, EntitlementRow[]>();
+  for (const row of entitlementRows) {
+    const list = rawByCustomer.get(row.customerId) ?? [];
+    list.push(row);
+    rawByCustomer.set(row.customerId, list);
+  }
+  const dtoByCustomer = new Map<number, EntitlementDto[]>();
+  for (const dto of entitlements) {
+    const list = dtoByCustomer.get(dto.customerId) ?? [];
+    list.push(dto);
+    dtoByCustomer.set(dto.customerId, list);
+  }
+  const ownerIds = customerRows
+    .map((c) => c.ownerId)
+    .filter((id): id is number => id !== null);
+  const ownerNames = findLiveUserRefs(db, ownerIds);
+  const statusOrder: EntitlementStatus[] = ["active", "exhausted", "expired", "voided"];
+
+  return customerRows.map((customer) => {
+    const cells: Record<string, EntitlementMatrixCellDto> = {};
+    const groups = new Map<string, EntitlementDto[]>();
+    for (const entitlement of dtoByCustomer.get(customer.id) ?? []) {
+      const group = groups.get(entitlement.title) ?? [];
+      group.push(entitlement);
+      groups.set(entitlement.title, group);
+    }
+    for (const [title, members] of groups) {
+      const active = members.filter((e) => e.status === "active");
+      const expiries = active
+        .map((e) => e.expiresAt)
+        .filter((value): value is number => value !== null);
+      cells[entitlementMatrixColumnKey(title)] = {
+        title,
+        remainingCount: active.reduce((sum, e) => sum + e.remainingCount, 0),
+        memberCount: members.length,
+        totalCount: members.reduce((sum, e) => sum + e.totalCount, 0),
+        usedCount: members.reduce((sum, e) => sum + e.usedCount, 0),
+        inactiveRemainingCount: members
+          .filter((e) => e.status !== "active")
+          .reduce((sum, e) => sum + e.remainingCount, 0),
+        nearestExpiresAt: expiries.length > 0 ? Math.min(...expiries) : null,
+        statuses: statusOrder.filter((status) => members.some((e) => e.status === status)),
+        members,
+      };
+    }
+    return {
+      id: customer.id,
+      updatedAt: customer.updatedAt,
+      version: matrixVersionOf(rawByCustomer.get(customer.id) ?? []),
+      customer: {
+        id: customer.id,
+        nickname: customer.nickname,
+        ownerId: customer.ownerId,
+        ownerName: customer.ownerId === null ? null : (ownerNames.get(customer.ownerId) ?? null),
+      },
+      cells,
     };
   });
 }

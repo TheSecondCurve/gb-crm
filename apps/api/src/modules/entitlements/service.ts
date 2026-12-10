@@ -7,6 +7,8 @@ import type {
   EntitlementConvert,
   EntitlementEventListQuery,
   EntitlementListQuery,
+  EntitlementMatrixCellPatch,
+  EntitlementMatrixQuery,
   EntitlementPatch,
   EntitlementRedeem,
   EntitlementRevoke,
@@ -20,16 +22,21 @@ import { createAudit, updateAudit, type AuditContext } from "../../lib/audit.js"
 import { applyScalarPatch } from "../../lib/patch-kernel.js";
 import { conflict, notFound, unprocessable } from "../../plugins/error-handler.js";
 import { setDealDeliveryDate } from "../deals/repo.js";
+import { listCustomers } from "../customers/repo.js";
 import {
   assembleEntitlementDetail,
+  assembleEntitlementMatrixColumns,
+  assembleEntitlementMatrixRows,
   assembleEntitlements,
   assembleEvents,
   assembleRedemptions,
   computeEntitlementStatus,
+  entitlementMatrixColumnKey,
   remainingCountOf,
   type EntitlementDetailDto,
   type EntitlementDto,
   type EntitlementEventDto,
+  type EntitlementMatrixRowDto,
   type RedemptionDto,
 } from "./assemble.js";
 import {
@@ -37,6 +44,7 @@ import {
   findLiveCustomerIds,
   getEntitlementByIdAny,
   getLiveDeal,
+  getLiveCustomerRow,
   getLiveDelivery,
   getLiveDeliveryTypeById,
   getLiveEntitlement,
@@ -46,8 +54,10 @@ import {
   insertEvent,
   insertRedemption,
   listConvertCandidates,
+  listEntitlementMatrixColumns,
   listEntitlements,
   listEntitlementsAll,
+  listEntitlementsForMatrixCustomers,
   listEvents,
   listLiveEntitlementsByDeal,
   listRedemptionsByCustomer,
@@ -172,6 +182,27 @@ export function listCustomerEntitlementsResult(
   ).data;
 }
 
+export function listEntitlementMatrixResult(
+  db: Db,
+  query: EntitlementMatrixQuery,
+  now: number,
+): {
+  data: EntitlementMatrixRowDto[];
+  columns: ReturnType<typeof assembleEntitlementMatrixColumns>;
+  total: number;
+} {
+  const listed = listCustomers(db, query, now);
+  const entitlementRows = listEntitlementsForMatrixCustomers(
+    db,
+    listed.rows.map((customer) => customer.id),
+  );
+  return {
+    data: assembleEntitlementMatrixRows(db, listed.rows, entitlementRows, now),
+    columns: assembleEntitlementMatrixColumns(listEntitlementMatrixColumns(db)),
+    total: listed.total,
+  };
+}
+
 export function getEntitlementDetailResult(db: Db, id: number, now: number): EntitlementDetailDto {
   return inTx(db, (tx) => {
     const row = liveEntitlementOr404(tx, id);
@@ -286,6 +317,131 @@ export function patchEntitlement(
     }
     logEvent(tx, after, "update", { changes }, ctx);
     return assembleEntitlements(tx, [after], ctx.now)[0]!;
+  });
+}
+
+const MATRIX_MEMBER_TOTAL_MAX = 999;
+
+function getMatrixRowOr404(db: Db, customerId: number, now: number): EntitlementMatrixRowDto {
+  const customer = getLiveCustomerRow(db, customerId);
+  if (!customer) throw notFound("客户不存在或已删除");
+  const rows = listEntitlementsForMatrixCustomers(db, [customerId]);
+  return assembleEntitlementMatrixRows(db, [customer], rows, now)[0]!;
+}
+
+/**
+ * K73 矩阵格子直接维护 active 剩余次数。这里调整的是授予额度，不是实际交付：
+ * 不新增核销流水、不改 usedCount；只有完全未使用且被减到 0 的成员行需要软删（total_count CHECK > 0）。
+ */
+export function patchEntitlementMatrixCell(
+  db: Db,
+  customerId: number,
+  body: EntitlementMatrixCellPatch,
+  ctx: AuditContext,
+): EntitlementMatrixRowDto {
+  return inTx(db, (tx) => {
+    const customer = getLiveCustomerRow(tx, customerId);
+    if (!customer) throw notFound("客户不存在或已删除");
+    const allRows = listEntitlementsForMatrixCustomers(tx, [customerId]);
+    const beforeRow = assembleEntitlementMatrixRows(tx, [customer], allRows, ctx.now)[0]!;
+    if (beforeRow.version !== body.version) {
+      throw conflict("该客户权益已被他人更新", beforeRow);
+    }
+    const beforeCell = beforeRow.cells[entitlementMatrixColumnKey(body.title)];
+    const current = beforeCell?.remainingCount ?? 0;
+    const target = body.remainingCount;
+    if (current === target) return beforeRow;
+
+    const rawMembers = allRows.filter((row) => row.title === body.title);
+    const dtos = beforeCell?.members ?? [];
+    const audit = updateAudit(ctx);
+    const matrixChange = { matrixRemainingCount: [current, target] };
+
+    if (target > current) {
+      let delta = target - current;
+      // active / exhausted 都未过期、未作废；优先沿用最新一行，避免无意义地制造多条 1 次权益。
+      const adjustableIds = new Set(
+        dtos
+          .filter((e) => e.status === "active" || e.status === "exhausted")
+          .map((e) => e.id),
+      );
+      const candidates = rawMembers
+        .filter((row) => adjustableIds.has(row.id))
+        .sort((a, b) => b.id - a.id);
+      for (const candidate of candidates) {
+        if (delta === 0) break;
+        const added = Math.min(delta, MATRIX_MEMBER_TOTAL_MAX - candidate.totalCount);
+        if (added <= 0) continue;
+        const nextTotal = candidate.totalCount + added;
+        updateEntitlementById(tx, candidate.id, { totalCount: nextTotal, ...audit });
+        logEvent(
+          tx,
+          candidate,
+          "update",
+          { changes: { totalCount: [candidate.totalCount, nextTotal] }, ...matrixChange },
+          ctx,
+        );
+        delta -= added;
+      }
+      // 没有可复用行，或单行 999 上限不够时才创建手工行；过期/作废行绝不复活。
+      while (delta > 0) {
+        const totalCount = Math.min(delta, MATRIX_MEMBER_TOTAL_MAX);
+        const id = insertEntitlement(tx, {
+          customerId,
+          title: body.title,
+          totalCount,
+          usedCount: 0,
+          source: "manual",
+          dealId: null,
+          productId: null,
+          deliveryTypeId: null,
+          expiresAt: null,
+          note: null,
+          ...createAudit(ctx),
+        });
+        logEvent(
+          tx,
+          { id, customerId, title: body.title },
+          "create",
+          { totalCount, source: "matrix", ...matrixChange },
+          ctx,
+        );
+        delta -= totalCount;
+      }
+    } else {
+      let reduction = current - target;
+      const active = dtos
+        .filter((e) => e.status === "active")
+        .sort((a, b) => b.id - a.id);
+      for (const entitlement of active) {
+        if (reduction === 0) break;
+        const raw = rawMembers.find((row) => row.id === entitlement.id)!;
+        const removed = Math.min(reduction, entitlement.remainingCount);
+        const nextTotal = raw.totalCount - removed;
+        if (nextTotal === 0) {
+          // 未核销行的 totalCount 不能落 0；软删保留全部历史，矩阵中回到空白格。
+          softDeleteEntitlement(tx, raw.id, { deletedAt: ctx.now, ...audit });
+          logEvent(
+            tx,
+            raw,
+            "delete",
+            { reason: "矩阵将未使用权益的剩余次数调整为 0", ...matrixChange },
+            ctx,
+          );
+        } else {
+          updateEntitlementById(tx, raw.id, { totalCount: nextTotal, ...audit });
+          logEvent(
+            tx,
+            raw,
+            "update",
+            { changes: { totalCount: [raw.totalCount, nextTotal] }, ...matrixChange },
+            ctx,
+          );
+        }
+        reduction -= removed;
+      }
+    }
+    return getMatrixRowOr404(tx, customerId, ctx.now);
   });
 }
 

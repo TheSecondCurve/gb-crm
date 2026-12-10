@@ -774,6 +774,32 @@ export interface EntitlementDto {
   updatedBy: UserRefDto | null;
 }
 
+/** K73 客户 × 权益矩阵；row.version 是该客户全部 live 权益的聚合 OCC 版本。 */
+export interface EntitlementMatrixColumnDto {
+  key: string;
+  title: string;
+}
+
+export interface EntitlementMatrixCellDto {
+  title: string;
+  remainingCount: number;
+  memberCount: number;
+  totalCount: number;
+  usedCount: number;
+  inactiveRemainingCount: number;
+  nearestExpiresAt: number | null;
+  statuses: EntitlementDto["status"][];
+  members: EntitlementDto[];
+}
+
+export interface EntitlementMatrixRowDto {
+  id: number;
+  updatedAt: number;
+  version: string;
+  customer: { id: number; nickname: string; ownerId: number | null; ownerName: string | null };
+  cells: Record<string, EntitlementMatrixCellDto>;
+}
+
 /** K71 核销流水（撤销仅标记，不删行） */
 export interface EntitlementRedemptionDto {
   id: number;

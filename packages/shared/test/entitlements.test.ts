@@ -5,6 +5,8 @@ import {
   entitlementConvertSchema,
   entitlementEventListQuerySchema,
   entitlementListQuerySchema,
+  entitlementMatrixCellPatchSchema,
+  entitlementMatrixQuerySchema,
   entitlementPatchSchema,
   entitlementRedeemSchema,
   entitlementRevokeSchema,
@@ -49,6 +51,34 @@ describe("K71 客户权益 schemas", () => {
 
     expect(entitlementConvertSchema.parse({}).dealIds).toBeUndefined();
     expect(entitlementConvertSchema.parse({ dealIds: [1, 2] }).dealIds).toEqual([1, 2]);
+  });
+
+  it("矩阵查询与单元格剩余次数修改校验", () => {
+    const query = entitlementMatrixQuerySchema.parse({
+      page: "2",
+      pageSize: "50",
+      customerId: "8",
+      identityGroup: "sidong",
+      q: "  林女士  ",
+    });
+    expect(query).toMatchObject({
+      page: 2,
+      pageSize: 50,
+      customerId: 8,
+      identityGroup: "sidong",
+      q: "林女士",
+    });
+
+    const patch = entitlementMatrixCellPatchSchema.parse({
+      title: "  1v1 咨询  ",
+      remainingCount: 0,
+      version: "matrix-row-version",
+    });
+    expect(patch.title).toBe("1v1 咨询");
+    expect(patch.remainingCount).toBe(0);
+    expect(entitlementMatrixCellPatchSchema.safeParse({ title: "咨询", remainingCount: -1, version: "v" }).success).toBe(false);
+    expect(entitlementMatrixCellPatchSchema.safeParse({ title: "咨询", remainingCount: 1.5, version: "v" }).success).toBe(false);
+    expect(entitlementMatrixCellPatchSchema.safeParse({ title: "咨询", remainingCount: 1 }).success).toBe(false);
   });
 
   it("list / events / customerList 查询参数解析", () => {

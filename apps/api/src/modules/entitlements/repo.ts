@@ -99,6 +99,49 @@ export function findLiveCustomerIds(db: Db, ids: readonly number[]): Set<number>
   return new Set(rows.map((r) => r.id));
 }
 
+export function getLiveCustomerRow(db: Db, id: number): typeof customers.$inferSelect | undefined {
+  return db
+    .select()
+    .from(customers)
+    .where(and(eq(customers.id, id), isNull(customers.deletedAt)))
+    .get();
+}
+
+/** K73 矩阵全局列：不受客户分页/搜索影响；只取 live 客户上的 live 权益。 */
+export function listEntitlementMatrixColumns(db: Db): string[] {
+  return db
+    .selectDistinct({ title: customerEntitlements.title })
+    .from(customerEntitlements)
+    .where(
+      and(
+        isNull(customerEntitlements.deletedAt),
+        sql`EXISTS (SELECT 1 FROM customers matrix_c WHERE matrix_c.id = ${customerEntitlements.customerId} AND matrix_c.deleted_at IS NULL)`,
+      ),
+    )
+    .orderBy(asc(customerEntitlements.title))
+    .all()
+    .map((r) => r.title);
+}
+
+/** K73 当前客户页的全部 live 权益（含用完/过期/作废），一次 IN 查询避免 N+1。 */
+export function listEntitlementsForMatrixCustomers(
+  db: Db,
+  customerIds: readonly number[],
+): EntitlementRow[] {
+  if (customerIds.length === 0) return [];
+  return db
+    .select()
+    .from(customerEntitlements)
+    .where(
+      and(
+        inArray(customerEntitlements.customerId, [...customerIds]),
+        isNull(customerEntitlements.deletedAt),
+      ),
+    )
+    .orderBy(asc(customerEntitlements.title), asc(customerEntitlements.id))
+    .all();
+}
+
 export function getLiveDeal(db: Db, id: number) {
   return db
     .select({

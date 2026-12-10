@@ -69,7 +69,7 @@ export function CustomerEntitlementsCard({ customerId, onChanged }: CustomerEnti
         <div className="card-head">
           <h2>客户权益{active.length > 0 && `（待核销 ${active.length}）`}</h2>
           <div className="row-actions">
-            <button type="button" onClick={() => navigate(`/entitlements${buildQuery({ customerId })}`)}>
+            <button type="button" onClick={() => navigate(`/entitlements${buildQuery({ customerId, tab: "ledger" })}`)}>
               全部记录
             </button>
             {canCreate && (
