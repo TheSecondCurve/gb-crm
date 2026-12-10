@@ -13,6 +13,7 @@ import type {
   DeliveryDto,
   EntitlementDto,
   EntitlementEventDto,
+  EntitlementMatrixRowDto,
   EntitlementSummaryDto,
 } from "../src/api/types";
 import { adminMe, assistantMe, emptyList, mockFetch, renderApp } from "./helpers";
@@ -125,12 +126,77 @@ function mockEntitlementsApi(me: typeof adminMe, opts: { rows?: EntitlementDto[]
   const calls: Call[] = [];
   const rows = opts.rows ?? [ent()];
   const list = (data: unknown[]) => ({ status: 200, body: { data, meta: { page: 1, pageSize: 25, total: data.length } } });
+  const consultingKey = "entitlement:1v1%20%E5%95%86%E4%B8%9A%E5%92%A8%E8%AF%A2";
+  const afternoonKey = "entitlement:%E4%B8%8B%E5%8D%88%E8%8C%B6";
+  const thirdKey = "entitlement:%E7%AC%AC%E4%B8%89%E6%9D%83%E7%9B%8A";
+  let matrixVersion = 1;
+  let matrixRow: EntitlementMatrixRowDto = {
+    id: 101,
+    updatedAt: NOW,
+    version: "v1",
+    customer: { id: 101, nickname: "林女士", ownerId: null, ownerName: null },
+    cells: {
+      [consultingKey]: {
+        title: "1v1 商业咨询",
+        remainingCount: 2,
+        memberCount: 1,
+        totalCount: 3,
+        usedCount: 1,
+        inactiveRemainingCount: 0,
+        nearestExpiresAt: ent().expiresAt,
+        statuses: ["active"],
+        members: [ent()],
+      },
+    },
+  };
   mockFetch((url, init) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body });
     if (url === "/api/v1/auth/me") return { status: 200, body: { data: me } };
     if (url.startsWith("/api/v1/identities")) return { status: 200, body: { data: [], meta: { page: 1, pageSize: 100, total: 0 } } };
     if (url.startsWith("/api/v1/entitlements/summary")) return { status: 200, body: { data: summary } };
+    if (/^\/api\/v1\/entitlements\/matrix\/\d+$/.test(url) && method === "PATCH") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { title: string; remainingCount: number; version: string };
+      const key = body.title === "下午茶" ? afternoonKey : body.title === "第三权益" ? thirdKey : consultingKey;
+      const current = matrixRow.cells[key];
+      matrixVersion += 1;
+      matrixRow = {
+        ...matrixRow,
+        version: `v${matrixVersion}`,
+        cells: {
+          ...matrixRow.cells,
+          [key]: {
+            ...(current ?? {
+              title: body.title,
+              memberCount: 1,
+              totalCount: body.remainingCount,
+              usedCount: 0,
+              inactiveRemainingCount: 0,
+              nearestExpiresAt: null,
+              statuses: ["active"],
+              members: [],
+            }),
+            title: body.title,
+            remainingCount: body.remainingCount,
+          },
+        },
+      };
+      return { status: 200, body: { data: matrixRow } };
+    }
+    if (url.startsWith("/api/v1/entitlements/matrix")) {
+      return {
+        status: 200,
+        body: {
+          data: [matrixRow],
+          columns: [
+            { key: consultingKey, title: "1v1 商业咨询" },
+            { key: afternoonKey, title: "下午茶" },
+            { key: thirdKey, title: "第三权益" },
+          ],
+          meta: { page: 1, pageSize: 25, total: 1 },
+        },
+      };
+    }
     if (url.startsWith("/api/v1/entitlements/convert/preview")) {
       return {
         status: 200,
@@ -182,9 +248,70 @@ function mockEntitlementsApi(me: typeof adminMe, opts: { rows?: EntitlementDto[]
 }
 
 describe("K71 客户权益页", () => {
-  it("权益台账：统计卡 + 默认待核销列表 + 按状态筛选 + 新增权益（客户必填）+ 核销 + 作废（原因必填）", async () => {
+  it("权益矩阵：默认客户×权益视图，数字校验、三格快速连改与聚合版本续接", async () => {
     const calls = mockEntitlementsApi(adminMe);
     renderApp("/entitlements");
+
+    expect(await screen.findByRole("heading", { name: "客户权益" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "权益矩阵" }).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByRole("columnheader", { name: "1v1 商业咨询" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "下午茶" })).toBeTruthy();
+    const count = await screen.findByText("2", { selector: ".entitlement-matrix-count" });
+
+    fireEvent.doubleClick(count);
+    let editor = screen.getByDisplayValue("2");
+    fireEvent.change(editor, { target: { value: "-1" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(await screen.findByText("剩余次数须为 0 到 999999 的整数")).toBeTruthy();
+    expect(calls.some((c) => c.method === "PATCH" && c.url.includes("/matrix/"))).toBe(false);
+
+    fireEvent.doubleClick(screen.getByText("2", { selector: ".entitlement-matrix-count" }));
+    editor = screen.getByDisplayValue("2");
+    fireEvent.change(editor, { target: { value: "5" } });
+    fireEvent.keyDown(editor, { key: "Tab" });
+
+    // A 请求在途时连续提交 B、C：队列会合并 pending，适配层必须逐个发送而不能只取第一键。
+    const nextEditor = document.activeElement as HTMLInputElement;
+    expect(nextEditor.tagName).toBe("INPUT");
+    expect(nextEditor.value).toBe("");
+    fireEvent.change(nextEditor, { target: { value: "2" } });
+    fireEvent.keyDown(nextEditor, { key: "Enter" });
+    const thirdCell = document.querySelector(`[data-cell="101:entitlement:${encodeURIComponent("第三权益")}"]`) as HTMLElement;
+    fireEvent.doubleClick(thirdCell);
+    const thirdEditor = within(thirdCell).getByRole("textbox");
+    fireEvent.change(thirdEditor, { target: { value: "3" } });
+    fireEvent.keyDown(thirdEditor, { key: "Enter" });
+    await waitFor(() => {
+      const patches = calls.filter((c) => c.method === "PATCH" && c.url.includes("/matrix/101"));
+      expect(patches).toHaveLength(3);
+      const first = JSON.parse(String(patches[0]!.body)) as Record<string, unknown>;
+      const second = JSON.parse(String(patches[1]!.body)) as Record<string, unknown>;
+      const third = JSON.parse(String(patches[2]!.body)) as Record<string, unknown>;
+      expect(first).toEqual({ title: "1v1 商业咨询", remainingCount: 5, version: "v1" });
+      expect(second).toEqual({ title: "下午茶", remainingCount: 2, version: "v2" });
+      expect(third).toEqual({ title: "第三权益", remainingCount: 3, version: "v3" });
+      expect(first).not.toHaveProperty("updatedAt");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "台账明细" }));
+    expect(await screen.findByRole("button", { name: "核销" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "权益台账" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("权益矩阵：assistant 可看合计但不能编辑或新增", async () => {
+    mockEntitlementsApi(assistantMe);
+    renderApp("/entitlements");
+    const count = await screen.findByText("2", { selector: ".entitlement-matrix-count" });
+    expect(screen.queryByRole("button", { name: "新增权益" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "存量成交转入" })).toBeNull();
+    fireEvent.doubleClick(count);
+    expect(screen.queryByDisplayValue("2")).toBeNull();
+    expect(screen.getByRole("button", { name: "台账明细" })).toBeTruthy();
+  });
+
+  it("权益台账：统计卡 + 默认待核销列表 + 按状态筛选 + 新增权益（客户必填）+ 核销 + 作废（原因必填）", async () => {
+    const calls = mockEntitlementsApi(adminMe);
+    renderApp("/entitlements?tab=ledger");
 
     expect(await screen.findByRole("heading", { name: "客户权益" })).toBeTruthy();
     // 默认 status=active，统计卡来自 summary
@@ -242,7 +369,7 @@ describe("K71 客户权益页", () => {
 
   it("操作记录 tab：渲染全量留痕，仅未撤销的核销可撤销", async () => {
     const calls = mockEntitlementsApi(adminMe);
-    renderApp("/entitlements");
+    renderApp("/entitlements?tab=ledger");
     await screen.findByText("1v1 商业咨询");
 
     fireEvent.click(screen.getByRole("tab", { name: "操作记录" }));
@@ -268,7 +395,7 @@ describe("K71 客户权益页", () => {
 
   it("存量成交转入：预览候选（默认全选）→ 取消勾选一笔 → 只提交所选", async () => {
     const calls = mockEntitlementsApi(adminMe);
-    renderApp("/entitlements");
+    renderApp("/entitlements?tab=ledger");
     await screen.findByText("1v1 商业咨询");
 
     fireEvent.click(screen.getByRole("button", { name: "存量成交转入" }));
@@ -289,7 +416,7 @@ describe("K71 客户权益页", () => {
 
   it("assistant 只读：可看台账与记录，但无新增 / 核销 / 作废 / 撤销入口", async () => {
     mockEntitlementsApi(assistantMe);
-    renderApp("/entitlements");
+    renderApp("/entitlements?tab=ledger");
     expect(await screen.findByText("1v1 商业咨询")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "新增权益" })).toBeNull();
     expect(screen.queryByRole("button", { name: "核销" })).toBeNull();

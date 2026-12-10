@@ -72,6 +72,22 @@ export const entitlementListQuerySchema = pageQuerySchema.extend({
 });
 export type EntitlementListQuery = z.infer<typeof entitlementListQuerySchema>;
 
+// K73 客户 × 权益矩阵：客户行分页，权益列全局返回；格子直接维护 active 剩余次数。
+export const entitlementMatrixQuerySchema = pageQuerySchema.extend({
+  customerId: z.coerce.number().int().positive().optional(),
+  ownerId: z.coerce.number().int().positive().optional(),
+  identityGroup: identityCodeSchema.optional(),
+});
+export type EntitlementMatrixQuery = z.infer<typeof entitlementMatrixQuerySchema>;
+
+export const entitlementMatrixCellPatchSchema = z.object({
+  title: z.string().trim().min(1, "权益名称必填").max(100),
+  remainingCount: z.number().int().min(0, "剩余次数不能小于 0").max(999_999),
+  /** 该客户全部 live 权益的聚合版本；由矩阵 GET / 上次成功响应提供 */
+  version: z.string().trim().min(1).max(128),
+});
+export type EntitlementMatrixCellPatch = z.infer<typeof entitlementMatrixCellPatchSchema>;
+
 export const entitlementEventListQuerySchema = pageQuerySchema.extend({
   entitlementId: z.coerce.number().int().positive().optional(),
   customerId: z.coerce.number().int().positive().optional(),

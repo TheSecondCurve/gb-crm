@@ -5,6 +5,8 @@ import {
   entitlementConvertSchema,
   entitlementEventListQuerySchema,
   entitlementListQuerySchema,
+  entitlementMatrixCellPatchSchema,
+  entitlementMatrixQuerySchema,
   entitlementPatchSchema,
   entitlementRedeemSchema,
   entitlementRevokeSchema,
@@ -27,8 +29,10 @@ import {
   listCustomerEntitlementsResult,
   listCustomerRedemptions,
   listEntitlementEventsResult,
+  listEntitlementMatrixResult,
   listEntitlementsResult,
   patchEntitlement,
+  patchEntitlementMatrixCell,
   redeemEntitlement,
   revokeRedemption,
   voidEntitlement,
@@ -42,6 +46,7 @@ export interface EntitlementsRoutesOptions {
 const idParamSchema = z.object({ id: z.coerce.number().int().positive() });
 const redemptionIdParamSchema = z.object({ redemptionId: z.coerce.number().int().positive() });
 const customerIdParamSchema = z.object({ id: z.coerce.number().int().positive() });
+const matrixCustomerParamSchema = z.object({ customerId: z.coerce.number().int().positive() });
 const deleteQuerySchema = z.object({ reason: z.string().trim().max(200).optional() });
 
 export function entitlementsRoutes(app: FastifyInstance, opts: EntitlementsRoutesOptions): void {
@@ -65,6 +70,27 @@ export function entitlementsRoutes(app: FastifyInstance, opts: EntitlementsRoute
     async (req) => {
       const query = entitlementListQuerySchema.parse({ ...(req.query ?? {}), status: "all" });
       return { data: getEntitlementSummary(db, query, now()) };
+    },
+  );
+
+  // K73 客户 × 权益矩阵：客户分页 + 全局动态列；PATCH 返回/409 均为完整矩阵行。
+  app.get(
+    "/api/v1/entitlements/matrix",
+    { preHandler: requireCan("entitlements", "list") },
+    async (req) => {
+      const query = entitlementMatrixQuerySchema.parse(req.query ?? {});
+      const { data, columns, total } = listEntitlementMatrixResult(db, query, now());
+      return { data, columns, meta: listMeta(query.page, query.pageSize, total) };
+    },
+  );
+
+  app.patch(
+    "/api/v1/entitlements/matrix/:customerId",
+    { preHandler: requireCan("entitlements", "update") },
+    async (req) => {
+      const { customerId } = matrixCustomerParamSchema.parse(req.params);
+      const body = entitlementMatrixCellPatchSchema.parse(req.body ?? {});
+      return { data: patchEntitlementMatrixCell(db, customerId, body, auditCtx(req)) };
     },
   );
 

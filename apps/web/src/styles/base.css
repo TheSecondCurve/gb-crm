@@ -196,6 +196,12 @@ button:disabled { color: var(--text-3); cursor: not-allowed; border-color: var(-
 
 .cell-sub { font-size: 12px; color: var(--text-3); }
 
+/* K73 客户 × 权益矩阵：主数字保持一眼可读，批次/到期只作次级提示 */
+.entitlement-matrix-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 56px; }
+.entitlement-matrix-count { color: var(--ink); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.entitlement-matrix-empty { color: var(--text-3); }
+.entitlement-matrix-hint { margin-left: auto; max-width: 460px; }
+
 /* payout 每期一行：日期比例金额 + 状态徽章 + 小按钮 */
 .payout-line { display: flex; align-items: center; gap: 6px; }
 
@@ -420,7 +426,7 @@ textarea { resize: vertical; }
 /* 全部列默认展示，超出宽度时底部横向滚动；同时成为竖向滚动容器，配合表头吸顶 */
 .data-grid-scroll { overflow: auto; max-height: calc(100dvh - 210px); border: 1px solid var(--hairline); border-radius: 6px; background: var(--surface); }
 
-.data-grid-table { width: max-content; min-width: 100%; font-size: 13px; }
+.data-grid-table { width: max-content; min-width: 100%; font-size: 13px; overflow: visible; }
 
 /* 紧凑密度：padding 从 12px/16px 收到 4px/8px；长文本省略，不撑爆列宽 */
 .data-grid-table th, .data-grid-table td { padding: 4px 8px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }

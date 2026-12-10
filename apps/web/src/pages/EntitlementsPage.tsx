@@ -1,5 +1,6 @@
-// K71 客户权益页（/entitlements）：权益台账 + 操作记录双 tab。
-// - 台账：统计卡（待核销 / 快到期 / 已用完 / 已过期）+ 筛选 + 列表 + 新增 / 存量成交转入；
+// K71/K73 客户权益页（/entitlements）：默认客户 × 权益矩阵，保留权益台账 + 操作记录。
+// - 矩阵：每行客户、每列权益，格子维护 active 剩余次数；调整额度不等于核销；
+// - 台账：统计卡 + 筛选 + 批次列表 + 新增 / 存量成交转入 / 核销 / 作废 / 删除；
 // - 操作记录：录入/调整/核销/撤销/作废/删除全量留痕，可筛选、分页，有效核销可撤销。
 // 权限：写动作按 can(role, "entitlements", create|update|delete) 显隐；assistant 只读。
 import { useMemo, useState } from "react";
@@ -28,6 +29,7 @@ import { useAuth } from "../auth/AuthProvider";
 import { badge, epochMsToDate, formatDateTime, optionsOf, type BadgeTone } from "../columns/common";
 import { customerLabelCache, customerOptionsLoader } from "../columns/relation";
 import { EntitlementFormModal } from "../components/EntitlementFormModal";
+import { EntitlementMatrix } from "../components/EntitlementMatrix";
 import { EntityPicker } from "../components/EntityPicker";
 import { Pagination } from "../components/DataGrid/DataGrid";
 import { ReasonDialog } from "../components/ReasonDialog";
@@ -112,7 +114,10 @@ export function EntitlementsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState<"ledger" | "events">("ledger");
+  const initialTab = searchParams.get("tab");
+  const [tab, setTab] = useState<"matrix" | "ledger" | "events">(
+    initialTab === "ledger" || initialTab === "events" ? initialTab : "matrix",
+  );
 
   const canCreate = can(role, "entitlements", "create");
   const canUpdate = can(role, "entitlements", "update");
@@ -154,6 +159,7 @@ export function EntitlementsPage() {
 
   const { data: ledger, isLoading } = useQuery({
     queryKey: ["entitlements", "list", ledgerQuery],
+    enabled: tab === "ledger",
     queryFn: async () => (await api.get<{ data: EntitlementDto[]; meta: { total: number } }>(`/entitlements${buildQuery(ledgerQuery)}`)) ?? { data: [], meta: { total: 0 } },
   });
 
@@ -168,6 +174,7 @@ export function EntitlementsPage() {
   }, [filters]);
   const { data: summary } = useQuery({
     queryKey: ["entitlements", "summary", summaryQuery],
+    enabled: tab === "ledger",
     queryFn: async () => (await api.get<{ data: EntitlementSummaryDto }>(`/entitlements/summary${buildQuery(summaryQuery)}`))?.data,
   });
 
@@ -270,6 +277,9 @@ export function EntitlementsPage() {
         <h1>客户权益</h1>
         <div className="search-bar">
           <div className="tabs" role="tablist" aria-label="权益视图">
+            <button type="button" role="tab" aria-selected={tab === "matrix"} className={tab === "matrix" ? "tab active" : "tab"} onClick={() => setTab("matrix")}>
+              权益矩阵
+            </button>
             <button type="button" role="tab" aria-selected={tab === "ledger"} className={tab === "ledger" ? "tab active" : "tab"} onClick={() => setTab("ledger")}>
               权益台账
             </button>
@@ -277,7 +287,7 @@ export function EntitlementsPage() {
               操作记录
             </button>
           </div>
-          {tab === "ledger" && canCreate && (
+          {tab !== "events" && canCreate && (
             <>
               <button type="button" onClick={() => setConvertOpen(true)}>
                 存量成交转入
@@ -289,6 +299,16 @@ export function EntitlementsPage() {
           )}
         </div>
       </div>
+
+      {tab === "matrix" && (
+        <EntitlementMatrix
+          presetCustomerId={presetCustomerId}
+          onOpenLedger={(customerId) => {
+            patchFilters({ customerId, status: "all" });
+            setTab("ledger");
+          }}
+        />
+      )}
 
       {tab === "ledger" && (
         <>

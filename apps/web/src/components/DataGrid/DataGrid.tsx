@@ -16,7 +16,7 @@ import {
   createRowPatchQueue,
   type RowPatchQueue,
 } from "./rowPatchQueue";
-import type { GridColumn, GridRow } from "./types";
+import type { GridColumn, GridRow, GridRowVersion } from "./types";
 
 const TEXT_DEBOUNCE_MS = 300;
 
@@ -30,6 +30,8 @@ export interface DataGridProps<Row extends GridRow> {
   queryKey: readonly unknown[];
   /** 真正发 PATCH；409 时 reject 带 status/data 的错误（ApiError 即满足） */
   patchRow: (id: number, body: Record<string, unknown>) => Promise<Row>;
+  /** 可插拔行版本；缺省使用数字 updatedAt */
+  rowVersion?: GridRowVersion<Row>;
   isRowDisabled?: (row: Row) => boolean;
   /** 行尾操作列（删除按钮等） */
   renderRowActions?: (row: Row) => ReactNode;
@@ -75,6 +77,46 @@ export function storageKeyOf(gridId: string): string {
   return `gb-crm:datagrid:${gridId}:columns`;
 }
 
+function readStoredVisibleKeys(gridId: string): string[] | null {
+  try {
+    const raw = localStorage.getItem(storageKeyOf(gridId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((key): key is string => typeof key === "string");
+  } catch {
+    return null;
+  }
+}
+
+/** 清理已不存在的 key、去重，并保证当前首列始终可见。 */
+function normalizeVisibleKeys<Row>(columns: GridColumn<Row>[], keys: string[]): string[] {
+  const available = new Set(columns.map((col) => col.key));
+  const seen = new Set<string>();
+  const next: string[] = [];
+  for (const key of keys) {
+    if (available.has(key) && !seen.has(key)) {
+      seen.add(key);
+      next.push(key);
+    }
+  }
+  const first = columns[0]?.key;
+  if (first && !seen.has(first)) next.unshift(first);
+  return next;
+}
+
+function writeStoredVisibleKeys(gridId: string, keys: string[]): void {
+  try {
+    localStorage.setItem(storageKeyOf(gridId), JSON.stringify(keys));
+  } catch {
+    /* 忽略持久化失败 */
+  }
+}
+
+function sameKeys(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
 function displayValue<Row>(row: Row, col: GridColumn<Row>): ReactNode {
   if (col.render) return col.render(row);
   const v = col.getValue ? col.getValue(row) : (row as Record<string, unknown>)[col.key];
@@ -95,6 +137,7 @@ export function DataGrid<Row extends GridRow>({
   loading,
   queryKey,
   patchRow,
+  rowVersion,
   isRowDisabled,
   renderRowActions,
   emptyText = "暂无数据",
@@ -107,23 +150,44 @@ export function DataGrid<Row extends GridRow>({
   const queryClient = useQueryClient();
   const showToast = useToast();
 
-  const [visibleKeys, setVisibleKeys] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(storageKeyOf(gridId));
-      if (raw) {
-        const keys = (JSON.parse(raw) as unknown[]).filter(
-          (k): k is string => typeof k === "string" && columns.some((c) => c.key === k),
-        );
-        if (keys.length > 0) return keys;
-      }
-    } catch {
-      /* localStorage 不可用时用默认 */
-    }
-    return columns.map((c) => c.key);
-  });
+  const [initialStoredKeys] = useState<string[] | null>(() => readStoredVisibleKeys(gridId));
+  const [visibleKeys, setVisibleKeys] = useState<string[]>(() =>
+    normalizeVisibleKeys(columns, initialStoredKeys ?? columns.map((col) => col.key)),
+  );
+  const visibleKeysRef = useRef(visibleKeys);
+  visibleKeysRef.current = visibleKeys;
+  /** 首屏 loading 可能只有固定列：保留原始存储，等首次完整列到达后恢复一次旧显隐 */
+  const restoreStoredKeysRef = useRef(true);
+  /** 已在当前组件实例中出现过的列：之后新增的列默认可见，旧列的显隐选择不变 */
+  const knownColumnKeysRef = useRef<Set<string>>(new Set(columns.map((col) => col.key)));
+  const visibleGridIdRef = useRef(gridId);
 
   const [selected, setSelected] = useState<CellPos | null>(null);
   const [editing, setEditing] = useState<CellPos | null>(null);
+
+  // columns 可异步增删：新列默认可见，旧列保留用户显隐；原地协调而不 remount，避免丢编辑态
+  useEffect(() => {
+    const gridChanged = visibleGridIdRef.current !== gridId;
+    // 未知动态 key 在首屏 loading 不等于已删除；绝不能清理并覆盖原始 localStorage
+    if (loading && (restoreStoredKeysRef.current || gridChanged)) return;
+    const restoreStored = gridChanged || restoreStoredKeysRef.current;
+    const storedKeys = gridChanged ? readStoredVisibleKeys(gridId) : initialStoredKeys;
+    const previousKeys = visibleKeysRef.current;
+    const freshKeys = restoreStored
+      ? []
+      : columns.filter((col) => !knownColumnKeysRef.current.has(col.key)).map((col) => col.key);
+    const next = restoreStored
+      ? normalizeVisibleKeys(columns, storedKeys ?? columns.map((col) => col.key))
+      : normalizeVisibleKeys(columns, [...previousKeys, ...freshKeys]);
+    restoreStoredKeysRef.current = false;
+    visibleGridIdRef.current = gridId;
+    knownColumnKeysRef.current = new Set(columns.map((col) => col.key));
+    if (!sameKeys(previousKeys, next)) {
+      visibleKeysRef.current = next;
+      setVisibleKeys(next);
+    }
+    writeStoredVisibleKeys(gridId, next);
+  }, [gridId, columns, loading, initialStoredKeys]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   /** 每行一条 PATCH 队列（design.md §7.6） */
@@ -139,6 +203,8 @@ export function DataGrid<Row extends GridRow>({
   // 最新回调挂 ref，供 unmount cleanup 使用
   const patchRowRef = useRef(patchRow);
   patchRowRef.current = patchRow;
+  const rowVersionRef = useRef(rowVersion);
+  rowVersionRef.current = rowVersion;
   const queryKeyRef = useRef(queryKey);
   queryKeyRef.current = queryKey;
   const showToastRef = useRef(showToast);
@@ -148,8 +214,11 @@ export function DataGrid<Row extends GridRow>({
     let q = queuesRef.current.get(row.id);
     if (!q) {
       const id = row.id;
+      const version = rowVersionRef.current;
       q = createRowPatchQueue<Row>({
         updatedAt: row.updatedAt,
+        rowVersion: version,
+        initialVersion: version?.get(row),
         patchFn: (body) => patchRowRef.current(id, body),
         onRow: (fresh) => {
           mapRowInQueries(queryClient, queryKeyRef.current, id, () => fresh);
@@ -168,16 +237,26 @@ export function DataGrid<Row extends GridRow>({
 
   // GET refetch 等外部更新对齐队列版本号（仅空闲时生效）
   useEffect(() => {
-    for (const row of rows) queuesRef.current.get(row.id)?.syncUpdatedAt(row.updatedAt);
+    const version = rowVersionRef.current;
+    for (const row of rows) {
+      queuesRef.current.get(row.id)?.syncUpdatedAt(row.updatedAt, version?.get(row));
+    }
   }, [rows]);
 
   const commitValue = useCallback(
     (row: Row, col: GridColumn<Row>, value: unknown) => {
+      let parsed = value;
+      try {
+        if (col.parseValue) parsed = col.parseValue(value);
+      } catch (err) {
+        showToastRef.current(err instanceof Error ? err.message : "保存失败，请稍后重试");
+        return;
+      }
       // 乐观更新 cache（§7.5）
       mapRowInQueries<Row>(queryClient, queryKeyRef.current, row.id, (r) =>
-        col.applyOptimistic ? col.applyOptimistic(r, value) : ({ ...r, [col.key]: value } as Row),
+        col.applyOptimistic ? col.applyOptimistic(r, parsed) : ({ ...r, [col.key]: parsed } as Row),
       );
-      getQueue(row).enqueue({ [col.patchKey ?? col.key]: value });
+      getQueue(row).enqueue({ [col.patchKey ?? col.key]: parsed });
     },
     [queryClient, getQueue],
   );
@@ -263,9 +342,11 @@ export function DataGrid<Row extends GridRow>({
   // 非编辑态下让选中格拿到焦点（Enter 进入编辑、焦点断言都依赖它）
   useEffect(() => {
     if (selected && !editing) {
-      containerRef.current
-        ?.querySelector<HTMLElement>(`[data-cell="${selected.rowId}:${selected.colKey}"]`)
-        ?.focus();
+      const cell = containerRef.current?.querySelector<HTMLElement>(
+        `[data-cell="${selected.rowId}:${selected.colKey}"]`,
+      );
+      cell?.focus();
+      cell?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }, [selected, editing]);
 
@@ -310,14 +391,11 @@ export function DataGrid<Row extends GridRow>({
 
   const pickerColumns = columns.map((c, i) => ({ key: c.key, label: c.label, locked: i === 0 }));
   const handleVisibleChange = (keys: string[]) => {
-    const first = columns[0];
-    const next = first && !keys.includes(first.key) ? [first.key, ...keys] : keys;
+    const next = normalizeVisibleKeys(columns, keys);
+    restoreStoredKeysRef.current = false;
+    visibleKeysRef.current = next;
     setVisibleKeys(next);
-    try {
-      localStorage.setItem(storageKeyOf(gridId), JSON.stringify(next));
-    } catch {
-      /* 忽略持久化失败 */
-    }
+    writeStoredVisibleKeys(gridId, next);
   };
 
   const toolbar = (
@@ -444,5 +522,5 @@ export function DataGrid<Row extends GridRow>({
   );
 }
 
-export type { GridColumn, GridEditorType, RelationOption } from "./types";
+export type { GridColumn, GridEditorType, GridRowVersion, RelationOption } from "./types";
 export { Pagination, PAGE_SIZE_OPTIONS } from "./Pagination";
