@@ -337,13 +337,17 @@ function syncOneRecord(
       // 渠道有映射 → 顺手挂为客户来源渠道（已存在则不动）
       if (channelId !== null) ensureCustomerSourceChannel(tx, byRef.customerId, channelId);
       if (byRef.deletedAt !== null) return { outcome: "skippedDeleted" };
-      // 更新：飞书拥有的字段覆盖；productId/ownerId 只填空；deliveryDate 只填空；stage 不改。
+      // 更新：飞书拥有字段覆盖；productId/ownerId 只填空；deliveryDate 只填空；stage 一般不改（K74 退款例外除外）。
+      // K74：已同步 paid 成交对应飞书行金额改为 0（amountCents===0，空金额 null 不触发）且备注含「已退款」→ 自动标 refunded。
+      // 「已退款」三字不含于「不退款/未退款」；改成 refunded 后走下方既有重算清理仅靠本单产生的 auto 会籍身份。
+      const autoRefund = byRef.stage === "paid" && rec.amountCents === 0 && (rec.remark ?? "").includes("已退款");
       // 变更检测：与当前行逐键比对，完全一致 → unchanged（零写入，不动 updated_at）
       const fields: Partial<typeof deals.$inferInsert> = {
         amountCents: rec.amountCents,
         dealDate: rec.dealDateMs,
         orderNo: rec.orderNo,
         paymentRemark: remark,
+        ...(autoRefund ? { stage: "refunded" as const } : {}),
         ...(byRef.productId === null && productId !== null ? { productId } : {}),
         ...(byRef.ownerId === null && ownerId !== null ? { ownerId } : {}),
         ...(byRef.deliveryDate === null && rec.deliveryDateMs !== null

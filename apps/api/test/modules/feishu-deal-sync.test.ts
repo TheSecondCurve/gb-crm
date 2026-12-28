@@ -999,3 +999,101 @@ describe("飞书成交同步 · 客户匹配梯子", () => {
     expect(byOrder("7001")!.ownerId).toBe(1); // 人名直配
     expect(byOrder("7002")!.ownerId).toBe(1); // 渠道名 → 渠道归属人
   });
+
+describe("飞书成交同步 · 退款「金额改 0 + 已退款备注」自动标 refunded（K74）", () => {
+  it("已同步 paid 成交命中双条件 → stage=refunded、金额归零、备注覆盖、auto 会籍收回；二次同步 unchanged 幂等", async () => {
+    seedProduct18(tmp.db);
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+
+    // 1) 首次同步建单：stage=paid、productId=18、auto 会籍落库
+    const first = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recRefZ001", stdFields({ 备注: "原购买备注" }))]).fetchFn,
+    });
+    expect(first.result!.created).toBe(1);
+    const deal = allDeals()[0]!;
+    expect(deal.stage).toBe("paid");
+    expect(deal.productId).toBe(18);
+    const beforeIds = tmp.db.select().from(customerIdentities).all().filter((r) => r.customerId === deal.customerId && r.identityTypeId === 2);
+    expect(beforeIds.length).toBe(1);
+
+    // 2) 多维表原行金额改 0 + 备注写「已退款」→ 自动标 refunded 并收回 auto 会籍
+    const second = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recRefZ001", stdFields({ 金额: 0, 备注: "已退款；客户取消原备注" }), 1790000000100)]).fetchFn,
+    });
+    expect(second.result!.scanned).toBe(1);
+    expect(second.result!.updated).toBe(1);
+    const after = allDeals().find((d) => d.id === deal.id)!;
+    expect(after.stage).toBe("refunded");
+    expect(after.amountCents).toBe(0);
+    expect(after.deletedAt).toBeNull();
+    expect(after.paymentRemark).toContain("已退款；客户取消原备注");
+    const afterIds = tmp.db.select().from(customerIdentities).all().filter((r) => r.customerId === deal.customerId && r.identityTypeId === 2);
+    expect(afterIds).toHaveLength(0); // auto 身份被重算清理
+
+    // 3) 第三次同内容同步 → unchanged 零写入（幂等）
+    const third = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recRefZ001", stdFields({ 金额: 0, 备注: "已退款；客户取消原备注" }), 1790000000200)]).fetchFn,
+    });
+    expect(third.result!.scanned).toBe(1);
+    expect(third.result!.unchanged).toBe(1);
+    expect(third.result!.updated).toBe(0);
+    expect(allDeals().find((d) => d.id === deal.id)!.updatedAt).toBe(after.updatedAt);
+  });
+
+  it("普通 0 元无「已退款」备注、或「不退款」备注 → 只覆盖金额为 0 不改 stage；manual 授予的身份不被误清", async () => {
+    seedProduct18(tmp.db);
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+
+    await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recRefZ002", stdFields({ 订单编号: "ORD-Z-2" })),
+        fsRec("recRefZ003", stdFields({ 订单编号: "ORD-Z-3" })),
+      ]).fetchFn,
+    });
+
+    // 人工 manual 授予覆盖该客户已有身份行（不被重算冲掉）
+    const d1 = allDeals().find((d) => d.sourceRef === "recRefZ002")!;
+    tmp.db.$client
+      .prepare("UPDATE customer_identities SET source = 'manual', manual_status = 'active' WHERE customer_id = ? AND identity_type_id = 2")
+      .run(d1.customerId);
+
+    const r = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recRefZ002", stdFields({ 订单编号: "ORD-Z-2", 金额: 0, 备注: "私董划卡转会员" }), 1790000000300), // 无「已退款」
+        fsRec("recRefZ003", stdFields({ 订单编号: "ORD-Z-3", 金额: 0, 备注: "不退款，预存公司后续活动" }), 1790000000400), // 不含「已退款」
+      ]).fetchFn,
+    });
+    expect(r.result!.scanned).toBe(2);
+    expect(r.result!.updated).toBe(2);
+    const a1 = allDeals().find((d) => d.sourceRef === "recRefZ002")!;
+    const a2 = allDeals().find((d) => d.sourceRef === "recRefZ003")!;
+    expect(a1.amountCents).toBe(0);
+    expect(a1.stage).toBe("paid");
+    expect(a2.amountCents).toBe(0);
+    expect(a2.stage).toBe("paid");
+    // manual 身份保留
+    expect(tmp.db.select().from(customerIdentities).all().filter((x) => x.customerId === d1.customerId && x.source === "manual")).toHaveLength(1);
+  });
+
+  it("边界：gift 等非 paid 状态不被改写成 refunded；软删行仍跳过不复活", async () => {
+    seedProduct18(tmp.db);
+    const c1 = seedCustomer(tmp.db, "小璇", "13800001111");
+    seedDeal(tmp.db, { customerId: c1, sourceType: "feishu_bitable", sourceRef: "recGiftZero", stage: "gift", amountCents: 1280000, productId: 18 });
+    seedDeal(tmp.db, { customerId: c1, sourceType: "feishu_bitable", sourceRef: "recDeadZero", stage: "paid", amountCents: 1280000, deletedAt: clock.t });
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+
+    const admin = await loginAsRole("admin");
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recGiftZero", stdFields({ 金额: 0, 备注: "已退款；但原单是赠送" })),
+        fsRec("recDeadZero", stdFields({ 金额: 0, 备注: "已退款" })),
+      ]).fetchFn,
+    });
+    expect(dto.result!.skippedDeleted).toBe(1);
+    const giftDeal = allDeals().find((d) => d.sourceRef === "recGiftZero")!;
+    expect(giftDeal.stage).toBe("gift"); // 非 paid 不改 stage（金额仍按飞书覆盖）
+    expect(giftDeal.amountCents).toBe(0);
+  });
+});
