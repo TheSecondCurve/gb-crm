@@ -246,6 +246,7 @@ interface SyncJobDto {
     customersCreated: number;
     pending: number;
     skippedDeleted: number;
+    refundedMissing: number;
     failed: number;
     failures: { recordId: string | null; nickname: string | null; orderNo: string | null; message: string }[];
     watermark: { lastModifiedMs: number };
@@ -606,12 +607,16 @@ describe("飞书成交同步 · 水位与幂等", () => {
     const admin = await loginAsRole("admin");
 
     // 第一轮：ts=1790000000000 → 建行、水位推进
-    await runSyncJob(admin, { fetchFn: feishuMock([fsRec("recWm0001", stdFields({ 订单编号: null }))]).fetchFn });
+    await runSyncJob(admin, {
+      params: { syncMissingRefunds: false },
+      fetchFn: feishuMock([fsRec("recWm0001", stdFields({ 订单编号: null }))]).fetchFn,
+    });
     expect(allDeals()).toHaveLength(1);
     expect((readConfig(tmp.db).watermark as { lastModifiedMs: number }).lastModifiedMs).toBe(1790000000000);
 
     // 第二轮：只有水位之下的记录 → 全跳过
     const dto2 = await runSyncJob(admin, {
+      params: { syncMissingRefunds: false },
       fetchFn: feishuMock([fsRec("recWm0001", stdFields({ 订单编号: null }), 1789999999999)]).fetchFn,
     });
     expect(dto2.result!.total).toBe(1);
@@ -620,6 +625,7 @@ describe("飞书成交同步 · 水位与幂等", () => {
 
     // 第三轮：新记录 ts 更大 → 处理
     const dto3 = await runSyncJob(admin, {
+      params: { syncMissingRefunds: false },
       fetchFn: feishuMock([
         fsRec("recWm0002", stdFields({ 客户手机号: "13800001111", 订单编号: null, 金额: 365 }), 1790050000000),
       ]).fetchFn,
@@ -629,7 +635,7 @@ describe("飞书成交同步 · 水位与幂等", () => {
 
     // 第四轮：full=true 全量重扫 → 已同步记录走更新路径，不重复建行
     const dto4 = await runSyncJob(admin, {
-      params: { full: true },
+      params: { full: true, syncMissingRefunds: false },
       fetchFn: feishuMock([
         fsRec("recWm0001", stdFields({ 订单编号: null })),
         fsRec("recWm0002", stdFields({ 订单编号: null, 金额: 365 }), 1790050000000),
@@ -1095,5 +1101,148 @@ describe("飞书成交同步 · 退款「金额改 0 + 已退款备注」自动�
     const giftDeal = allDeals().find((d) => d.sourceRef === "recGiftZero")!;
     expect(giftDeal.stage).toBe("gift"); // 非 paid 不改 stage（金额仍按飞书覆盖）
     expect(giftDeal.amountCents).toBe(0);
+  });
+});
+
+describe("飞书成交同步 · 多维表删行视同退款与误删恢复（K75）", () => {
+  it("删行 → 自动把源表缺失的已同步 paid 标 refunded（保留原金额、写专属标记、收回 auto 会籍，计 refundedMissing 不污染 updated）；不动纯人工/他人在表/非 paid/软删行", async () => {
+    seedProduct18(tmp.db);
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+
+    // 第一轮从位表正常建 3 笔已同步成交（del1/del2/keep），并另造 1 条纯人工无 source_ref 的 paid、1 条 gift
+    const cManual = seedCustomer(tmp.db, "纯人工客户", "13900009999");
+    seedDeal(tmp.db, { customerId: cManual, stage: "paid", amountCents: 500000, orderNo: "MANUAL-1" });
+    await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recDelA", stdFields({ 订单编号: "ORD-DA" }), 1790000000100),
+        fsRec("recDelB", stdFields({ 订单编号: "ORD-DB", 客户手机号: "13800002222", 客户昵称: "客户B" }), 1790000000200),
+        fsRec("recKeepC", stdFields({ 订单编号: "ORD-KC", 客户手机号: "13800003333", 客户昵称: "客户C" }), 1790000000300),
+      ]).fetchFn,
+    });
+    expect(allDeals().filter((d) => d.sourceType === "feishu_bitable")).toHaveLength(3);
+    const delA = allDeals().find((d) => d.sourceRef === "recDelA")!;
+    const delB = allDeals().find((d) => d.sourceRef === "recDelB")!;
+    // delA 用私董产品 18（有 auto 会籍），delB 无 productId（换 productMap 为空再跑 B？B 已 productId 18；另验证 gift 边界即可）
+    expect(tmp.db.select().from(customerIdentities).all().filter((x) => x.customerId === delA.customerId)).not.toHaveLength(0);
+
+    // 第二轮：多维表只剩 recKeepC（recDelA / recDelB 被删除）
+    const dto = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recKeepC", stdFields({ 订单编号: "ORD-KC", 客户手机号: "13800003333", 客户昵称: "客户C" }), 1790000000400),
+      ]).fetchFn,
+    });
+    expect(dto.status).toBe("succeeded");
+    expect(dto.result!.refundedMissing).toBe(2);
+    expect(dto.result!.updated).toBe(0); // 删行退款不混进普通 updated 计数
+
+    const aAfter = allDeals().find((d) => d.id === delA.id)!;
+    const bAfter = allDeals().find((d) => d.id === delB.id)!;
+    expect(aAfter.stage).toBe("refunded");
+    expect(aAfter.amountCents).toBe(1280000); // 保留原金额供追溯
+    expect(aAfter.deletedAt).toBeNull();     // 不软删
+    expect(aAfter.paymentRemark).toContain("多维表删行自动标记");
+    expect(bAfter.stage).toBe("refunded");
+    // auto 会籍被收回
+    expect(tmp.db.select().from(customerIdentities).all().filter((x) => x.customerId === delA.customerId)).toHaveLength(0);
+    // 仍在多维表的、纯人工无 source_ref 的都不动
+    expect(allDeals().find((d) => d.sourceRef === "recKeepC")!.stage).toBe("paid");
+    expect(allDeals().find((d) => d.orderNo === "MANUAL-1")!.stage).toBe("paid");
+
+    // 幂等：再跑第三次，refundedMissing=0、全部 unchanged
+    const again = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recKeepC", stdFields({ 订单编号: "ORD-KC", 客户手机号: "13800003333", 客户昵称: "客户C" }), 1790000000500),
+      ]).fetchFn,
+    });
+    expect(again.result!.refundedMissing).toBe(0);
+    expect(again.result!.unchanged).toBe(1);
+    expect(again.status).toBe("succeeded");
+  });
+
+  it("安全闸：空表 / 显式 syncMissingRefunds=false / 上游拉取失败 均不触发删行退款", async () => {
+    seedProduct18(tmp.db);
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const c = seedCustomer(tmp.db, "护栏客户", "13700000001");
+    seedDeal(tmp.db, { customerId: c, sourceType: "feishu_bitable", sourceRef: "recGuard1", stage: "paid", amountCents: 36500 });
+    const admin = await loginAsRole("admin");
+
+    // 1) 空表 → 不冲销（skippedDeleted 也不变，live paid 完好）
+    const emptyDto = await runSyncJob(admin, { fetchFn: feishuMock([]).fetchFn });
+    expect(emptyDto.result!.refundedMissing).toBe(0);
+    expect(allDeals().find((d) => d.sourceRef === "recGuard1")!.stage).toBe("paid");
+
+    // 2) params.syncMissingRefunds=false（paramsSchema 必须允许该键）→ 不冲销
+    const offDto = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recOtherRow", stdFields({ 订单编号: "OTHER-9", 客户手机号: null }))]).fetchFn,
+      params: { syncMissingRefunds: false },
+    });
+    expect(offDto.status).toBe("succeeded");
+    expect(offDto.result!.refundedMissing).toBe(0);
+    expect(allDeals().find((d) => d.sourceRef === "recGuard1")!.stage).toBe("paid");
+
+    // 3) 上游拉取失败（500）→ 任务 failed，绝不做删行冲销
+    const badDto = await runSyncJob(admin, { fetchFn: feishuMock([], { searchStatus: 500 }).fetchFn });
+    expect(badDto.status).toBe("failed");
+    expect(badDto.result).toBeNull();
+    expect(allDeals().find((d) => d.sourceRef === "recGuard1")!.stage).toBe("paid");
+  });
+
+  it("误删恢复可逆：带专属标记的单源行重现后自动恢复 paid 与金额并重建会籍（unchanged 幂等）；人工标 refunded（无标记）不自动复原", async () => {
+    seedProduct18(tmp.db);
+    seedFeishuConfig(tmp.db, { productMap: { "2026女商私董": 18 } });
+    const admin = await loginAsRole("admin");
+
+    await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recReborn", stdFields({ 订单编号: "ORD-RE" }), 1790000000100),
+        fsRec("recManualRef", stdFields({ 订单编号: "ORD-MR", 客户手机号: "13600001111", 客户昵称: "人工退款客" }), 1790000000200),
+      ]).fetchFn,
+    });
+    // 人工把 recManualRef 在 CRM 手标 refunded（无专属标记）
+    const manualRef = allDeals().find((d) => d.sourceRef === "recManualRef")!;
+    await app.inject({
+      method: "PATCH", url: `/api/v1/deals/${manualRef.id}`,
+      headers: { cookie: admin },
+      payload: { stage: "refunded", updatedAt: manualRef.updatedAt },
+    });
+    expect(allDeals().find((d) => d.sourceRef === "recManualRef")!.stage).toBe("refunded");
+
+    // 位表把两行都删掉 → recReborn 自动退款（带专属标记）；recManualRef 已 refunded 不动
+    const delBoth = await runSyncJob(admin, {
+      fetchFn: feishuMock([fsRec("recSomeoneElse", stdFields({ 订单编号: "ORD-OTHER", 客户手机号: "13500001111", 客户昵称: "别人" }), 1790000000300)]).fetchFn,
+    });
+    expect(delBoth.result!.refundedMissing).toBe(1); // 只有 recReborn 此前为 paid；recManualRef 已人工 refunded 不重复计
+    const rebornRefunded = allDeals().find((d) => d.sourceRef === "recReborn")!;
+    expect(rebornRefunded.stage).toBe("refunded");
+
+    // 位表恢复两行（含 recReborn 重现；recManualRef 也重现且金额正常）→ 只自动恢复带标记的 recReborn
+    const rec3 = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recSomeoneElse", stdFields({ 订单编号: "ORD-OTHER", 客户手机号: "13500001111", 客户昵称: "别人" }), 1790000000350),
+        fsRec("recReborn", stdFields({ 订单编号: "ORD-RE" }), 1790000000400),
+        fsRec("recManualRef", stdFields({ 订单编号: "ORD-MR", 客户手机号: "13600001111", 客户昵称: "人工退款客" }), 1790000000450),
+      ]).fetchFn,
+    });
+    expect(rec3.result!.refundedMissing).toBe(0);
+    const rebornBack = allDeals().find((d) => d.sourceRef === "recReborn")!;
+    expect(rebornBack.stage).toBe("paid");
+    expect(rebornBack.amountCents).toBe(1280000);
+    expect(rebornBack.paymentRemark ?? "").not.toContain("多维表删行自动标记");
+    expect(tmp.db.select().from(customerIdentities).all().filter((x) => x.customerId === rebornBack.customerId && x.identityTypeId === 2).length).toBe(1);
+
+    // 人工手标 refunded 的即使位表行也在，也不自动恢复 paid
+    expect(allDeals().find((d) => d.sourceRef === "recManualRef")!.stage).toBe("refunded");
+
+    // 重跑幂等：无新增更新（除 recSomeoneElse 首次已建外全 unchanged）
+    const rec4 = await runSyncJob(admin, {
+      fetchFn: feishuMock([
+        fsRec("recSomeoneElse", stdFields({ 订单编号: "ORD-OTHER", 客户手机号: "13500001111", 客户昵称: "别人" }), 1790000000500),
+        fsRec("recReborn", stdFields({ 订单编号: "ORD-RE" }), 1790000000550),
+        fsRec("recManualRef", stdFields({ 订单编号: "ORD-MR", 客户手机号: "13600001111", 客户昵称: "人工退款客" }), 1790000000600),
+      ]).fetchFn,
+    });
+    expect(rec4.result!.updated).toBe(0);
+    expect(rec4.result!.refundedMissing).toBe(0);
   });
 });

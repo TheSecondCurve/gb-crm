@@ -17,6 +17,16 @@ export function findAnyBySourceRef(db: Db, sourceType: string, sourceRef: string
     .get();
 }
 
+/** K75 删行退款清扫专用：列出指定来源的全部 live `stage=paid` 成交（含 `source_ref` 过滤由调用方判） */
+export function listLivePaidBySourceType(db: Db, sourceType: string): DealRow[] {
+  return db
+    .select()
+    .from(deals)
+    .where(and(eq(deals.sourceType, sourceType), eq(deals.stage, "paid"), isNull(deals.deletedAt)))
+    .orderBy(asc(deals.id))
+    .all();
+}
+
 /** order_no 精确找 live 成交（最老优先）。返回 { deal, hasSource }：hasSource=true 表示已被其它来源引用（冲突） */
 export function findLiveByOrderNo(db: Db, orderNo: string): { deal: DealRow; hasSource: boolean } | undefined {
   const rows = db

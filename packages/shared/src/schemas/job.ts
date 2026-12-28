@@ -54,12 +54,14 @@ export type MiniprogramSyncJobParams = z.infer<typeof miniprogramSyncJobParamsSc
 
 /**
  * K72 飞书成交同步任务参数：缺省 = 按水位增量；full=true 忽略水位全量重扫
- * （靠 deals.source_ref / order_no 去重，幂等）。strict 拒绝未知键；连接配置
+ * （靠 deals.source_ref / order_no 去重，幂等）。syncMissingRefunds（K75）缺省 true：
+ * 完整全量拉取成功且未取消时把源表已删行的已同步 paid 成交自动标 refunded；显式 false 关闭。
+ * strict 拒绝未知键；连接配置
  * （appId/appSecret/appToken/tableId/productMap/assistantMap/水印）不在 params，
  * 存 system_configs code='feishuDealSync'，由任务执行侧读取。
  */
 export const feishuDealSyncJobParamsSchema = z
-  .object({ full: z.boolean().optional() })
+  .object({ full: z.boolean().optional(), syncMissingRefunds: z.boolean().optional() })
   .strict();
 export type FeishuDealSyncJobParams = z.infer<typeof feishuDealSyncJobParamsSchema>;
 
