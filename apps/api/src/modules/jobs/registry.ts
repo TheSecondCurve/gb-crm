@@ -203,7 +203,7 @@ export const JOB_TYPES: Record<string, JobTypeDef> = {
     run: async (ctx, params) => {
       const result = await runFeishuDealSyncJob(
         ctx.db,
-        params as { full?: boolean },
+        params as { full?: boolean; syncMissingRefunds?: boolean },
         ctx.audit,
         { fetchFn: ctx.fetchFn, isCancelled: ctx.isCancelled, onProgress: ctx.reportProgress },
       );

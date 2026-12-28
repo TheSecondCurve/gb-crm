@@ -33,10 +33,14 @@ import {
   findLiveCustomerByPhone,
   findLiveCustomersByExactName,
   findLiveCustomersByNameSubstring,
+  listLivePaidBySourceType,
 } from "./repo.js";
 
 /** 同步来源标识（deals.source_type） */
 export const FEISHU_SOURCE_TYPE = "feishu_bitable";
+/** K75 系统因源表删行自动退款时写入备注的专属标记（与人工在 CRM 标 refunded 区分，仅带此标记的允许源行重现自动恢复） */
+export const DELETE_REFUND_MARK = "多维表删行自动标记";
+const DELETE_REFUND_NOTE = `已退款（${DELETE_REFUND_MARK}）`;
 /** result.failures 明细上限（防大批次故障撑爆 result 列） */
 const FAILURE_DETAIL_MAX = 20;
 
@@ -63,6 +67,8 @@ export interface FeishuDealSyncJobResult {
   /** 挂起（客户多候选待人工确认；产品未归一仅新建路径挂起；源端修改或 full 重扫自动重试） */
   pending: number;
   skippedDeleted: number;
+  /** 因源表删行被自动标 refunded 的成交数（单独计数，不混入 updated，K75） */
+  refundedMissing: number;
   failed: number;
   failures: FeishuDealSyncFailure[];
   watermark: FeishuDealSyncWatermark;
@@ -340,14 +346,25 @@ function syncOneRecord(
       // 更新：飞书拥有字段覆盖；productId/ownerId 只填空；deliveryDate 只填空；stage 一般不改（K74 退款例外除外）。
       // K74：已同步 paid 成交对应飞书行金额改为 0（amountCents===0，空金额 null 不触发）且备注含「已退款」→ 自动标 refunded。
       // 「已退款」三字不含于「不退款/未退款」；改成 refunded 后走下方既有重算清理仅靠本单产生的 auto 会籍身份。
-      const autoRefund = byRef.stage === "paid" && rec.amountCents === 0 && (rec.remark ?? "").includes("已退款");
+      const remarkText = rec.remark ?? "";
+      const zeroRefundNow = rec.amountCents === 0 && remarkText.includes("已退款");
+      const autoRefund = byRef.stage === "paid" && zeroRefundNow;
+      // K75：曾被本同步因源表删行自动标 refunded 的单，源行重现且当前非「0+已退款」形态 → 自动恢复 paid（备注 composeRemark 重写自动去标记）
+      const restoreFromMissing =
+        byRef.stage === "refunded" &&
+        !zeroRefundNow &&
+        (byRef.paymentRemark ?? "").includes(DELETE_REFUND_MARK);
       // 变更检测：与当前行逐键比对，完全一致 → unchanged（零写入，不动 updated_at）
       const fields: Partial<typeof deals.$inferInsert> = {
         amountCents: rec.amountCents,
         dealDate: rec.dealDateMs,
         orderNo: rec.orderNo,
         paymentRemark: remark,
-        ...(autoRefund ? { stage: "refunded" as const } : {}),
+        ...(autoRefund
+          ? { stage: "refunded" as const }
+          : restoreFromMissing
+            ? { stage: "paid" as const }
+            : {}),
         ...(byRef.productId === null && productId !== null ? { productId } : {}),
         ...(byRef.ownerId === null && ownerId !== null ? { ownerId } : {}),
         ...(byRef.deliveryDate === null && rec.deliveryDateMs !== null
@@ -439,7 +456,7 @@ function syncOneRecord(
  */
 export async function runFeishuDealSyncJob(
   db: Db,
-  params: { full?: boolean },
+  params: { full?: boolean; syncMissingRefunds?: boolean },
   ctx: AuditContext,
   opts: FeishuDealSyncJobOptions = {},
 ): Promise<FeishuDealSyncJobResult> {
@@ -456,6 +473,7 @@ export async function runFeishuDealSyncJob(
     unchanged: 0,
     pending: 0,
     skippedDeleted: 0,
+    refundedMissing: 0,
     failed: 0,
     failures: [],
     watermark,
@@ -522,6 +540,49 @@ export async function runFeishuDealSyncJob(
         orderNo: parsed.orderNo,
         message: err instanceof ApiError ? err.message : String(err),
       });
+    }
+    report();
+  }
+
+  // K75：删行视同退款清扫——仅在本轮多维表完整拉取（searchAllRecords 任一页失败已提前抛错）、非空且未取消时执行。
+  // 对象严格限定 source_type='feishu_bitable' 且 live（未软删）且 stage='paid' 且 source_ref 不在本轮全部源 record_id 集合中；
+  // 单独计 refundedMissing 不混入 updated；带专属标记（供源行恢复时自动复原）。空表/取消/syncMissingRefunds=false 一律不执行。
+  if (params.syncMissingRefunds !== false && !result.cancelled && records.length > 0) {
+    const currentRecordIds = new Set(records.map((r) => r.recordId));
+    const candidates = listLivePaidBySourceType(db, FEISHU_SOURCE_TYPE);
+    for (const deal of candidates) {
+      if (opts.isCancelled?.()) {
+        result.cancelled = true;
+        break;
+      }
+      if (!deal.sourceRef || currentRecordIds.has(deal.sourceRef)) continue;
+      const baseRemark = deal.paymentRemark ?? "";
+      const markedRemark = baseRemark.includes(DELETE_REFUND_MARK)
+        ? baseRemark
+        : `${baseRemark ? `${baseRemark}；` : ""}${DELETE_REFUND_NOTE}`;
+      try {
+        inTx(db, (tx) => {
+          if (
+            occUpdateDeal(tx, deal.id, deal.updatedAt, {
+              stage: "refunded",
+              paymentRemark: markedRemark,
+              ...createAudit(ctx),
+            }) === 0
+          ) {
+            throw unprocessable(`成交#${deal.id} 删行退款标记时发生并发冲突`);
+          }
+          recomputeCustomerIdentities(tx, [deal.customerId], ctx);
+        });
+        result.refundedMissing += 1;
+      } catch (err) {
+        result.failed += 1;
+        pushFailure(result, {
+          recordId: deal.sourceRef,
+          nickname: null,
+          orderNo: deal.orderNo,
+          message: err instanceof ApiError ? err.message : String(err),
+        });
+      }
     }
     report();
   }
