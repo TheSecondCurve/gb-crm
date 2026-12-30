@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../src/app.js";
 import { systemConfigs } from "../../src/db/schema.js";
-import { REMOTE_BACKUP_KEY } from "../../src/modules/jobs/backup.js";
+import { BACKUP_PUT_TIMEOUT_MS, REMOTE_BACKUP_KEY } from "../../src/modules/jobs/backup.js";
 import { createJobRunner } from "../../src/modules/jobs/runner.js";
 import { loginAs, seedUser, testEnv } from "../helpers/auth.js";
 import { createTmpDb, type TmpDb } from "../helpers/tmp-db.js";
@@ -228,6 +228,28 @@ describe("数据库备份任务 · 远程上传（K53）", () => {
     // LIST 需带 prefix
     expect(String(lists[0]!.url)).toContain("list-type=2");
     expect(String(lists[0]!.url)).toContain("prefix=daily%2F");
+  });
+
+  it("备份 PUT 超时放宽到 20 分钟（8Mbps 上行 ≈1MB/s，113MB 一次 PUT ≈125s，库默认 60s 必超时）；LIST 仍用库默认 10s", async () => {
+    // 生产机上行仅 8Mbps，60s 只够传 ~50MB：2026-11-07 起远端上传连续 54 天超时
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const { fetchFn } = s3Mock(200);
+      seedS3Config();
+      const admin = await loginAsRole("admin");
+      const dto = await runBackupJob(admin, { fetchFn });
+
+      expect(dto.status).toBe("succeeded");
+      // 调用顺序：PUT 时间戳版本 → PUT latest → LIST 滚动检查（库默认 10s）
+      expect(timeoutSpy.mock.calls.map((c) => c[0])).toEqual([
+        BACKUP_PUT_TIMEOUT_MS,
+        BACKUP_PUT_TIMEOUT_MS,
+        10_000,
+      ]);
+      expect(BACKUP_PUT_TIMEOUT_MS).toBe(20 * 60_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it("上传失败 → 任务 partial + result.remote.error；本地备份不受影响", async () => {
