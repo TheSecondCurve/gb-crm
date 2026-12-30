@@ -22,6 +22,13 @@ export const BACKUP_KEEP = 7;
 /** 远端固定对象名（覆盖式，不留多份，K53） */
 export const REMOTE_BACKUP_KEY = "gb-crm-latest.sqlite.gz";
 
+/**
+ * 备份 PUT 单次超时。lib/s3 默认 60s 只够传 ~50MB：生产机上行仅 8Mbps（≈1MB/s），
+ * 113MB 一次 PUT 实测 ≈125s，60s 必超时——2026-11-07 起远端上传曾连续 54 天静默失败。
+ * 20 分钟留足余量（备份按 ~9MB/月 增长）；LIST/DELETE 体积小仍用库默认。
+ */
+export const BACKUP_PUT_TIMEOUT_MS = 20 * 60_000;
+
 const BACKUP_FILE_RE = /^gb-crm-\d{8}-\d{6}-\d{3}\.sqlite\.gz$/;
 
 export interface BackupResult {
@@ -134,9 +141,10 @@ export async function uploadBackupToS3(
 
   try {
     const body = fs.readFileSync(file);
+    const putOpts = { fetchFn: opts.fetchFn, timeoutMs: BACKUP_PUT_TIMEOUT_MS };
     // 先上传时间戳版本，再覆盖 latest（两者同内容）
-    await s3PutObject(clientConfig, timestampedKey, body, { fetchFn: opts.fetchFn });
-    await s3PutObject(clientConfig, latestKey, body, { fetchFn: opts.fetchFn });
+    await s3PutObject(clientConfig, timestampedKey, body, putOpts);
+    await s3PutObject(clientConfig, latestKey, body, putOpts);
 
     // 远端滚动修剪：列出前缀下所有时间戳备份，超出 keep 删除最旧
     let pruned: string[] = [];
